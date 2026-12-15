@@ -17,6 +17,7 @@ try {
 export type SectionResult = {
   title: string;
   content: string;
+  categories?: string[];
   score: number;
   page_num: number | null;
   page_end?: number | null;

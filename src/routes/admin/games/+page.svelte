@@ -95,10 +95,13 @@
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let finished = false;
 
-      while (true) {
+      while (!finished) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          throw new Error('Le flux SSE s’est terminé sans événement final');
+        }
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
@@ -157,12 +160,15 @@
               ...reprocessAllLog,
               `✅ Terminé — ${evt.success}/${evt.total} jeux retraités en ${((evt.duration as number) / 1000).toFixed(1)}s`,
             ];
+            finished = true;
           } else if (t === 'error') {
             reprocessAllLog = [...reprocessAllLog, `❌ ${evt.error}`];
             reprocessAllDone = true;
+            finished = true;
           }
         }
       }
+      if (finished) await reader.cancel().catch(() => {});
     } catch (e: any) {
       reprocessAllLog = [...reprocessAllLog, `❌ Erreur réseau: ${e.message}`];
     } finally {
@@ -226,6 +232,7 @@
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let finished = false;
 
       // Marquer le dernier step comme done quand un nouveau step arrive
       const pushStep = (msg: string) => {
@@ -238,9 +245,11 @@
         reprocessOneLog = [...reprocessOneLog, `· ${msg}`];
       };
 
-      while (true) {
+      while (!finished) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          throw new Error('Le flux SSE s’est terminé sans événement final');
+        }
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
@@ -267,6 +276,7 @@
           } else if (t === 'embedding_progress') {
             reprocessOneEmbedding = { current: evt.current as number, total: evt.total as number };
           } else if (t === 'complete') {
+            finished = true;
             reprocessOneSteps = reprocessOneSteps.map((s, i) =>
               i === reprocessOneSteps.length - 1 && s.status === 'running'
                 ? { ...s, status: 'done' as const }
@@ -275,8 +285,10 @@
             reprocessOneEmbedding = null;
             reprocessOneDone = true;
             reprocessOneLog = [...reprocessOneLog, `✅ Terminé`];
+            await reader.cancel().catch(() => {});
             await invalidateAll();
           } else if (t === 'error') {
+            finished = true;
             const msg = evt.error as string;
             reprocessOneError = msg;
             reprocessOneSteps = reprocessOneSteps.map((s, i) =>
@@ -289,6 +301,7 @@
           }
         }
       }
+      if (finished) await reader.cancel().catch(() => {});
     } catch (e: any) {
       reprocessOneError = e.message;
       reprocessOneDone = true;

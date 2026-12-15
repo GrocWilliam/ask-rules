@@ -4,6 +4,7 @@ package index
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -74,7 +75,7 @@ func (p *Pipeline) run(ctx context.Context, gameName string, filePaths []string,
 	var fileErr error
 	for _, fp := range filePaths {
 		if err := p.processFileStreaming(ctx, game, fp, emit, &totalChunks, &gameplayChunks, &metaChunks, maxChunksForGameplay); err != nil {
-			fileErr = fmt.Errorf("%s : %w", filepath.Base(fp), err)
+			fileErr = errors.Join(fileErr, fmt.Errorf("%s : %w", filepath.Base(fp), err))
 			emit("file_error", map[string]interface{}{"file": fp, "error": err.Error()})
 		}
 	}
@@ -151,6 +152,11 @@ func (p *Pipeline) processFileStreaming(
 	if err != nil {
 		return err
 	}
+	if strings.EqualFold(filepath.Ext(absPath), ".pdf") {
+		emit("converting_markdown", map[string]interface{}{"file": fp})
+		markdown := convertPDFToMarkdown(pages)
+		pages = markdownToPages(markdown)
+	}
 	textLength := 0
 	for _, pg := range pages {
 		textLength += len(pg.Text)
@@ -162,8 +168,13 @@ func (p *Pipeline) processFileStreaming(
 	emit("chunking", map[string]interface{}{"file": fp, "text_length": textLength})
 	chunks := chunkPages(pages)
 	pages = nil
+	if len(chunks) == 0 {
+		return fmt.Errorf("aucun chunk utilisable généré à partir de %d caractères extraits", textLength)
+	}
 
 	emit("embedding", map[string]interface{}{"file": fp, "chunks": len(chunks)})
+	inserted, insertErrors := 0, 0
+	var firstInsertErr error
 
 	for i, chunk := range chunks {
 		select {
@@ -187,12 +198,13 @@ func (p *Pipeline) processFileStreaming(
 		vec, embErr := p.embedder.EmbedPassage(ctx, embedText)
 		if embErr != nil {
 			emit("section_error", map[string]interface{}{"index": i, "error": "embedding: " + embErr.Error()})
-			vec = nil
+			return fmt.Errorf("embedding chunk %d: %w", i, embErr)
 		}
 
 		// NLP
 		titleCandidate := extractTitleCandidate(cleanText)
 		sectionType := nlp.DetectSectionType(titleCandidate, cleanText)
+		categories := nlp.DetectCategories(titleCandidate, cleanText)
 		mechanics := nlp.DetectMechanics(cleanText)
 
 		section := store.Section{
@@ -200,6 +212,7 @@ func (p *Pipeline) processFileStreaming(
 			GameID:        game.ID,
 			Title:         generateTitle(sectionType, cleanText, i),
 			SectionType:   sectionType,
+			Categories:    categories,
 			Text:          cleanText,
 			Summary:       extractFirstSentence(cleanText, 220),
 			Mechanics:     mechanics,
@@ -213,8 +226,13 @@ func (p *Pipeline) processFileStreaming(
 		}
 
 		if err := p.sectionRepo.Insert(ctx, &section); err != nil {
+			insertErrors++
+			if firstInsertErr == nil {
+				firstInsertErr = err
+			}
 			emit("section_error", map[string]interface{}{"index": i, "error": err.Error()})
 		} else {
+			inserted++
 			*total++
 
 			if len(*metaChunks) < 5 {
@@ -232,6 +250,12 @@ func (p *Pipeline) processFileStreaming(
 		}
 	}
 
+	if inserted == 0 {
+		if firstInsertErr != nil {
+			return fmt.Errorf("aucune section insérée à partir de %d chunks (%d erreurs d'insertion; première erreur: %w)", len(chunks), insertErrors, firstInsertErr)
+		}
+		return fmt.Errorf("aucune section insérée à partir de %d chunks (aucun chunk de qualité suffisante)", len(chunks))
+	}
 	return nil
 }
 
@@ -930,12 +954,141 @@ func extractTXT(absPath string) ([]pageInfo, error) {
 }
 
 func extractPDF(absPath string) ([]pageInfo, error) {
+	// Use Poppler's reading-order heuristic: -layout interleaves columns on
+	// many rulebooks, joining unrelated paragraphs before chunking.
 	cmd := exec.Command("pdftotext", "-enc", "UTF-8", absPath, "-")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("pdftotext: %w (vérifiez que poppler-utils est installé)", err)
 	}
 	return splitPerPage(string(out)), nil
+}
+
+// convertPDFToMarkdown normalise les pages extraites en Markdown lisible par
+// les étapes de découpage et de NLP. Les marqueurs de page permettent de
+// conserver la correspondance page/source après la conversion.
+func convertPDFToMarkdown(pages []pageInfo) string {
+	headers := repeatedHeaderLines(pages)
+	var md strings.Builder
+	for i, pg := range pages {
+		if i > 0 {
+			md.WriteString("\n")
+		}
+		md.WriteString(fmt.Sprintf("<!-- page=%d -->\n\n", pg.Number))
+		text := cleanPDFArtifacts(pg.Text, headers)
+		for _, block := range markdownBlocks(text) {
+			md.WriteString(block)
+			md.WriteString("\n\n")
+		}
+	}
+	return strings.TrimSpace(md.String())
+}
+
+// markdownBlocks transforme un texte de page en blocs structurés destinés au
+// NLP : titres Markdown, listes normalisées et paragraphes bien séparés.
+func markdownBlocks(text string) []string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+
+	var blocks []string
+	paragraphs := splitParagraphs(text)
+	for i, para := range paragraphs {
+		block := strings.TrimSpace(para.Text)
+		if block == "" {
+			continue
+		}
+		lines := strings.Split(block, "\n")
+		if len(lines) == 1 {
+			line := strings.TrimSpace(lines[0])
+			prev, next := "", ""
+			if i > 0 {
+				prev = strings.TrimSpace(paragraphs[i-1].Text)
+			}
+			if i+1 < len(paragraphs) {
+				next = strings.TrimSpace(paragraphs[i+1].Text)
+			}
+			if isHeading(line, prev, next) {
+				if isUpperText(line) {
+					blocks = append(blocks, "## "+line)
+				} else {
+					blocks = append(blocks, "### "+line)
+				}
+				continue
+			}
+		}
+
+		var normalized []string
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if isListMarker(line) {
+				item := ""
+				runes := []rune(strings.TrimSpace(line))
+				if runes[0] >= '0' && runes[0] <= '9' {
+					for j := 1; j < len(runes); j++ {
+						if runes[j] == '.' || runes[j] == ')' {
+							item = strings.TrimSpace(string(runes[j+1:]))
+							break
+						}
+					}
+				} else {
+					item = strings.TrimSpace(string(runes[1:]))
+				}
+				if item != "" {
+					normalized = append(normalized, "- "+item)
+				}
+				continue
+			}
+			normalized = append(normalized, line)
+		}
+		if len(normalized) > 0 {
+			blocks = append(blocks, strings.Join(normalized, "\n"))
+		}
+	}
+	return blocks
+}
+
+// markdownToPages reconvertit le Markdown intermédiaire en pages pour le
+// chunker. Les syntaxes Markdown sont retirées sans perdre les sauts de page,
+// les titres ni les éléments de liste.
+func markdownToPages(markdown string) []pageInfo {
+	var pages []pageInfo
+	currentPage := 0
+	var text strings.Builder
+	var flush = func() {
+		t := strings.TrimSpace(text.String())
+		if t != "" && currentPage > 0 {
+			pages = append(pages, pageInfo{Number: currentPage, Text: t})
+		}
+		text.Reset()
+	}
+
+	for _, line := range strings.Split(markdown, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "<!-- page=") && strings.HasSuffix(trimmed, " -->") {
+			flush()
+			fmt.Sscanf(trimmed, "<!-- page=%d -->", &currentPage)
+			continue
+		}
+		if strings.HasPrefix(trimmed, "### ") {
+			trimmed = strings.TrimPrefix(trimmed, "### ")
+		} else if strings.HasPrefix(trimmed, "## ") {
+			trimmed = strings.TrimPrefix(trimmed, "## ")
+		} else if strings.HasPrefix(trimmed, "- ") {
+			trimmed = "- " + strings.TrimPrefix(trimmed, "- ")
+		}
+		text.WriteString(trimmed)
+		text.WriteString("\n")
+	}
+	flush()
+	if len(pages) == 0 {
+		return []pageInfo{{Number: 1, Text: strings.TrimSpace(markdown)}}
+	}
+	return pages
 }
 
 func splitPerPage(text string) []pageInfo {

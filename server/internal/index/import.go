@@ -140,6 +140,12 @@ func (s *Service) Import(ctx context.Context, req *ImportRequest) error {
 
 	duration := time.Since(start)
 
+	emit("complete", map[string]interface{}{
+		"game":     req.GameName,
+		"files":    len(filePaths),
+		"duration": duration.Milliseconds(),
+	})
+
 	// Logger l'import en base de données
 	if s.logRepo != nil {
 		_ = s.logRepo.Save(ctx, &store.LogEntry{
@@ -154,12 +160,6 @@ func (s *Service) Import(ctx context.Context, req *ImportRequest) error {
 			},
 		})
 	}
-
-	emit("complete", map[string]interface{}{
-		"game":     req.GameName,
-		"files":    len(filePaths),
-		"duration": duration.Milliseconds(),
-	})
 
 	return nil
 }

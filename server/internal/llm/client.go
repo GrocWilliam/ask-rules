@@ -31,7 +31,7 @@ Consignes :
 5. Réponds en français. Sois complet : donne tous les détails utiles des extraits (conditions, exceptions, coûts, cas particuliers).
 6. Commence directement par la règle : jamais « Ok », « D'accord », « Bien sûr » ni reformulation de la question.
 7. « Oui » ou « Non » seulement pour une question fermée (« Peut-on… ? », « Est-ce que… ? »).
-8. Les extraits sont rangés par chapitre. Ne mélange jamais deux chapitres : si la règle diffère selon le chapitre (mode de jeu, extension…), donne-la pour chacun en le nommant.
+8. Les extraits sont rangés par chapitre. Ne mélange pas les règles contradictoires ou propres à des modes/extensions différents. Pour une question sur les actions possibles d'un élément, rassemble toutes les actions qui le concernent, même si elles apparaissent dans des chapitres distincts ou si le nom de l'élément n'est pas répété dans leur texte.
 
 Format :
 - Première ligne : la réponse directe en gras, avec la page entre parenthèses.

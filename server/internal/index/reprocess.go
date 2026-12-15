@@ -80,6 +80,12 @@ func (s *Service) Reprocess(ctx context.Context, req *ReprocessRequest) error {
 		}
 	}
 
+	emit("complete", map[string]interface{}{
+		"game":     game.Name,
+		"files":    len(filePaths),
+		"duration": duration.Milliseconds(),
+	})
+
 	// Logger le reprocess en base de données
 	if s.logRepo != nil {
 		_ = s.logRepo.Save(ctx, &store.LogEntry{
@@ -92,12 +98,6 @@ func (s *Service) Reprocess(ctx context.Context, req *ReprocessRequest) error {
 			},
 		})
 	}
-
-	emit("complete", map[string]interface{}{
-		"game":     game.Name,
-		"files":    len(filePaths),
-		"duration": duration.Milliseconds(),
-	})
 
 	return nil
 }
@@ -199,6 +199,12 @@ func (s *Service) ReprocessAll(ctx context.Context, gameIDs []string, emit func(
 
 	duration := time.Since(globalStart)
 
+	emit("complete", map[string]interface{}{
+		"success":  successes,
+		"total":    total,
+		"duration": duration.Milliseconds(),
+	})
+
 	// Logger le reprocess-all en base de données
 	if s.logRepo != nil {
 		_ = s.logRepo.Save(context.Background(), &store.LogEntry{
@@ -211,12 +217,6 @@ func (s *Service) ReprocessAll(ctx context.Context, gameIDs []string, emit func(
 			},
 		})
 	}
-
-	emit("complete", map[string]interface{}{
-		"success":  successes,
-		"total":    total,
-		"duration": duration.Milliseconds(),
-	})
 }
 
 // reprocessFiles relance le pipeline sur filePaths et remplace les sections du jeu

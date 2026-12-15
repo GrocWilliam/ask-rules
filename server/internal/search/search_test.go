@@ -3,8 +3,10 @@ package search
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
+	"ask-rules-server/internal/nlp"
 	"ask-rules-server/internal/store"
 )
 
@@ -141,5 +143,14 @@ func TestBuildSearchQuery(t *testing.T) {
 	want := "règles or défausse" // "combien" est un stopword ; accents conservés
 	if got != want {
 		t.Fatalf("buildSearchQuery = %q, attendu %q", got, want)
+	}
+}
+
+func TestBuildSearchQueryAddsQuestionCategories(t *testing.T) {
+	got := buildSearchQuery("How many times can I use this on my turn?")
+	for _, category := range []string{nlp.CategoryFrequency, nlp.CategoryPlayerCapability} {
+		if !strings.Contains(got, category) {
+			t.Errorf("buildSearchQuery = %q, catégorie de question absente %q", got, category)
+		}
 	}
 }

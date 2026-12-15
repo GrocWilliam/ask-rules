@@ -167,10 +167,19 @@ func candidates(limit int) int {
 // ts_rank ensuite). Les accents sont conservés pour que le stemmer 'french'
 // produise les mêmes lexèmes que ceux indexés.
 func buildSearchQuery(question string) string {
-	terms := nlp.ExtractSearchTerms(question)
+	terms := append(nlp.QuestionCategories(question), nlp.ExtractSearchTerms(question)...)
 	if len(terms) == 0 {
 		return question
 	}
+	seen := make(map[string]bool, len(terms))
+	unique := terms[:0]
+	for _, term := range terms {
+		if !seen[term] {
+			unique = append(unique, term)
+			seen[term] = true
+		}
+	}
+	terms = unique
 	if len(terms) > 8 {
 		terms = terms[:8]
 	}

@@ -33,6 +33,17 @@ else
   FILES+=("onnx/model.onnx")
 fi
 
+is_valid_onnx() {
+  local path="$1"
+  [[ -s "${path}" ]] || return 1
+  local size
+  size=$(wc -c < "${path}")
+  (( size >= 1048576 )) || return 1
+  if head -c 4096 "${path}" | LC_ALL=C grep -Eiq '<!doctype[[:space:]]+html|<html|git-lfs.github.com/spec'; then
+    return 1
+  fi
+}
+
 echo "📥 Téléchargement de ${REPO}"
 echo "   Destination : ${DEST}"
 echo ""
@@ -48,13 +59,22 @@ for ENTRY in "${FILES[@]}"; do
     FILE="${ENTRY}"
   fi
   URL="https://huggingface.co/${FILE_REPO}/resolve/main/${FILE}"
+  echo $URL
   OUT="${DEST}/${FILE}"
   # Créer le sous-dossier si nécessaire
   mkdir -p "$(dirname "${OUT}")"
 
   if [[ -f "${OUT}" ]]; then
-    # Vérifier que les fichiers .json existants sont valides (protection contre cache corrompu)
-    if [[ "${OUT}" == *.json ]]; then
+    if [[ "${OUT}" == *.onnx ]]; then
+      if is_valid_onnx "${OUT}"; then
+        echo "  ✔ (déjà présent) ${FILE}"
+        continue
+      else
+        echo "  ✖ (modèle ONNX invalide, re-téléchargement) ${FILE}"
+        rm -f "${OUT}"
+      fi
+    elif [[ "${OUT}" == *.json ]]; then
+      # Vérifier que les fichiers JSON existants sont valides (protection contre cache corrompu)
       FIRST_CHAR=$(head -c1 "${OUT}" 2>/dev/null)
       if [[ "${FIRST_CHAR}" == "{" || "${FIRST_CHAR}" == "[" ]]; then
         echo "  ✔ (déjà présent) ${FILE}"
@@ -70,6 +90,7 @@ for ENTRY in "${FILES[@]}"; do
   fi
 
   echo -n "  ↓ ${FILE} ... "
+
   if curl -fsSL --retry 3 --retry-delay 2 -o "${OUT}" "${URL}"; then
     SIZE=$(du -sh "${OUT}" | cut -f1)
     # Vérifier que les fichiers .json contiennent du JSON valide
@@ -81,6 +102,10 @@ for ENTRY in "${FILES[@]}"; do
         rm -f "${OUT}"
         exit 1
       fi
+    elif [[ "${OUT}" == *.onnx ]] && ! is_valid_onnx "${OUT}"; then
+      echo "INVALIDE (fichier ONNX incomplet ou réponse HTML)"
+      rm -f "${OUT}"
+      exit 1
     fi
     echo "${SIZE}"
   else
@@ -94,6 +119,11 @@ from huggingface_hub import hf_hub_download
 hf_hub_download(repo_id='${FILE_REPO}', filename='${FILE}', local_dir='${DEST}')
 print('    ✔ OK')
 " || { echo "    ✖ Échec. Vérifiez votre connexion ou installez : pip install huggingface_hub"; exit 1; }
+      if [[ "${OUT}" == *.onnx ]] && ! is_valid_onnx "${OUT}"; then
+        echo "    ✖ Réponse invalide : le fichier ONNX est incomplet ou contient du HTML."
+        rm -f "${OUT}"
+        exit 1
+      fi
     else
       echo "    ✖ curl a échoué et python3 n'est pas disponible."
       exit 1

@@ -197,6 +197,45 @@ func Migrate(ctx context.Context) error {
 				FOR EACH ROW
 				EXECUTE FUNCTION sections_search_vector_trigger()`,
 		},
+		{
+			"colonne catégories des sections",
+			`ALTER TABLE sections
+				ADD COLUMN IF NOT EXISTS categories TEXT[] NOT NULL DEFAULT '{}'`,
+		},
+		{
+			"backfill search_vector avec catégories",
+			`UPDATE sections
+				SET search_vector =
+					setweight(to_tsvector('french', coalesce(titre, '')), 'A') ||
+					setweight(to_tsvector('french', coalesce(hierarchy_path, '')), 'B') ||
+					setweight(to_tsvector('french', coalesce(array_to_string(mecaniques, ' '), '')), 'B') ||
+					setweight(to_tsvector('french', coalesce(array_to_string(categories, ' '), '')), 'B') ||
+					setweight(to_tsvector('french', coalesce(contenu, '')), 'C')
+				WHERE search_vector IS NULL AND cardinality(categories) > 0`,
+		},
+		{
+			"fonction trigger search_vector avec catégories",
+			`CREATE OR REPLACE FUNCTION sections_search_vector_trigger() RETURNS trigger AS $$
+			BEGIN
+				NEW.search_vector :=
+					setweight(to_tsvector('french', coalesce(NEW.titre, '')), 'A') ||
+					setweight(to_tsvector('french', coalesce(NEW.hierarchy_path, '')), 'B') ||
+					setweight(to_tsvector('french', coalesce(array_to_string(NEW.mecaniques, ' '), '')), 'B') ||
+					setweight(to_tsvector('french', coalesce(array_to_string(NEW.categories, ' '), '')), 'B') ||
+					setweight(to_tsvector('french', coalesce(NEW.contenu, '')), 'C');
+				RETURN NEW;
+			END
+			$$ LANGUAGE plpgsql`,
+		},
+		{
+			"trigger sections_search_vector_update avec catégories",
+			`DROP TRIGGER IF EXISTS sections_search_vector_update ON sections;
+			CREATE TRIGGER sections_search_vector_update
+				BEFORE INSERT OR UPDATE OF titre, hierarchy_path, mecaniques, categories, contenu
+				ON sections
+				FOR EACH ROW
+				EXECUTE FUNCTION sections_search_vector_trigger()`,
+		},
 	}
 
 	for _, step := range steps {

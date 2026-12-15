@@ -73,7 +73,7 @@ func NewService(
 // ils partent au LLM à chaque question, ils doivent rester courts (tokens, latence).
 const (
 	maxQuestionLen      = 500 // comme MAX_QUESTION_LENGTH côté interface
-	maxHistoryTurns     = 3
+	maxHistoryTurns     = 2
 	maxHistoryQuestion  = 500
 	maxHistoryAnswerLen = 2000
 )
@@ -99,12 +99,13 @@ type Response struct {
 
 // Section représente une section récupérée pour la réponse.
 type Section struct {
-	Title   string  `json:"title"`
-	Content string  `json:"content"`
-	Score   float64 `json:"score"`
-	PageNum int     `json:"page_num"`
-	PageEnd int     `json:"page_end"`
-	File    string  `json:"file"` // chemin relatif servi par /files/{file}
+	Title      string   `json:"title"`
+	Content    string   `json:"content"`
+	Categories []string `json:"categories,omitempty"`
+	Score      float64  `json:"score"`
+	PageNum    int      `json:"page_num"`
+	PageEnd    int      `json:"page_end"`
+	File       string   `json:"file"` // chemin relatif servi par /files/{file}
 }
 
 // Execute recherche le contexte et génère la réponse.
@@ -413,12 +414,13 @@ func (s *Service) mapSections(sections []*store.ScoredSection) []*Section {
 			pageEnd = *sec.PageEnd
 		}
 		result[i] = &Section{
-			Title:   sec.Title,
-			Content: sec.Text,
-			Score:   sec.Score,
-			PageNum: pageNum,
-			PageEnd: pageEnd,
-			File:    sec.SourceFile,
+			Title:      sec.Title,
+			Content:    sec.Text,
+			Categories: sec.Categories,
+			Score:      sec.Score,
+			PageNum:    pageNum,
+			PageEnd:    pageEnd,
+			File:       sec.SourceFile,
 		}
 	}
 	return result

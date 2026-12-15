@@ -17,6 +17,12 @@
       "files": [
         "chateau-de-bourgogne/1771957190344_26925_Les_chateaux_de_Bourgogne_00.pdf"
       ]
+    },
+    {
+      "name": "Black Angel",
+      "files": [
+        "black-angel/1772045548949_68-black-angel-regle.pdf"
+      ]
     }
   ],
   "questions": [
@@ -382,6 +388,19 @@
       "answer": [
         "marchandises",
         "pont"
+      ]
+    },
+    {
+      "game": "Black Angel",
+      "question": "Que peut'on faire sur le plateau black angel ?",
+      "expected": [
+        "ACTION DE DÉCOUVERTE TECHNOLOGIQUE"
+      ],
+      "answer": [
+        "découverte technologique",
+        "réparation du black angel",
+        "destruction des ravageurs",
+        "commande de vos vaisseaux"
       ]
     }
   ]

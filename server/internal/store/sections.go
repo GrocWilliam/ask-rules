@@ -16,9 +16,10 @@ type Section struct {
 	GameID        string    `json:"game_id"`
 	Title         string    `json:"title"`        // colonne PG: titre
 	SectionType   string    `json:"section_type"` // colonne PG: type_section
-	Text          string    `json:"text"`         // colonne PG: contenu
-	Summary       string    `json:"summary"`      // colonne PG: resume
-	Mechanics     []string  `json:"mechanics"`    // colonne PG: mecaniques
+	Categories    []string  `json:"categories"`
+	Text          string    `json:"text"`      // colonne PG: contenu
+	Summary       string    `json:"summary"`   // colonne PG: resume
+	Mechanics     []string  `json:"mechanics"` // colonne PG: mecaniques
 	Embedding     []float64 `json:"embedding,omitempty"`
 	PageStart     *int      `json:"page_start,omitempty"` // colonne PG: page_debut
 	PageEnd       *int      `json:"page_end,omitempty"`   // colonne PG: page_fin
@@ -31,15 +32,16 @@ type Section struct {
 // ScoredSection est une section avec un score de pertinence.
 // Utilisée pour les résultats de recherche (vectorielle ou full-text).
 type ScoredSection struct {
-	ID          string `json:"id"`
-	GameID      string `json:"game_id"`
-	Title       string `json:"title"`
-	SectionType string `json:"section_type"`
-	Text        string `json:"text"`
-	Summary     string `json:"summary"`
-	PageStart   *int   `json:"page_start,omitempty"`
-	PageEnd     *int   `json:"page_end,omitempty"`
-	SourceFile  string `json:"source_file"`
+	ID          string   `json:"id"`
+	GameID      string   `json:"game_id"`
+	Title       string   `json:"title"`
+	SectionType string   `json:"section_type"`
+	Categories  []string `json:"categories,omitempty"`
+	Text        string   `json:"text"`
+	Summary     string   `json:"summary"`
+	PageStart   *int     `json:"page_start,omitempty"`
+	PageEnd     *int     `json:"page_end,omitempty"`
+	SourceFile  string   `json:"source_file"`
 	// HierarchyPath : chapitre du livret (« COMBAT > Attaque »), vide si inconnu.
 	HierarchyPath string                 `json:"hierarchy_path,omitempty"`
 	ChunkIndex    int                    `json:"chunk_index"`
@@ -88,15 +90,18 @@ func NewSectionRepository(pool *pgxpool.Pool) SectionRepository {
 func (r *sectionRepository) Insert(ctx context.Context, section *Section) error {
 	query := `
 		INSERT INTO sections (
-			id, game_id, titre, type_section, contenu, resume, mecaniques, 
+			id, game_id, titre, type_section, categories, contenu, resume, mecaniques,
 			embedding, page_debut, page_fin, fichier_source, hierarchy_path, chunk_index, total_chunks
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 	`
 
 	// Garantir que Mechanics n'est jamais nil (contrainte NOT NULL)
 	if section.Mechanics == nil {
 		section.Mechanics = []string{}
+	}
+	if section.Categories == nil {
+		section.Categories = []string{}
 	}
 
 	// Convertir []float64 → pgvector.Vector
@@ -111,6 +116,7 @@ func (r *sectionRepository) Insert(ctx context.Context, section *Section) error 
 		section.GameID,
 		section.Title,
 		section.SectionType,
+		section.Categories,
 		section.Text,
 		section.Summary,
 		section.Mechanics,
@@ -153,7 +159,7 @@ func (r *sectionRepository) DeleteByIDs(ctx context.Context, ids []string) error
 
 // scoredColumns : colonnes lues par scanScored, suivies du score.
 const scoredColumns = `id, game_id, titre, type_section, contenu, resume,
-		       page_debut, page_fin, fichier_source, hierarchy_path, chunk_index`
+		       page_debut, page_fin, fichier_source, hierarchy_path, categories, chunk_index`
 
 // VectorSearch effectue une recherche sémantique par embedding.
 func (r *sectionRepository) VectorSearch(ctx context.Context, gameID string, embedding []float64, limit int) ([]*ScoredSection, error) {
@@ -228,6 +234,7 @@ func scanScored(rows pgx.Rows, err error) ([]*ScoredSection, error) {
 			&sec.PageEnd,
 			&sec.SourceFile,
 			&sec.HierarchyPath,
+			&sec.Categories,
 			&sec.ChunkIndex,
 			&sec.Score,
 		)

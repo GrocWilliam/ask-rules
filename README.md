@@ -22,7 +22,7 @@ server/
     ├── embed/           # Embeddings ONNX (multilingual-e5-small)
     ├── llm/             # Client chat/completions : retry, cadence, réveil d'un LLM en veille
     ├── cache/           # Cache des réponses en mémoire
-    ├── nlp/             # Mots-clés, type de section, mécaniques, gameplay
+    ├── nlp/             # Mots-clés, catégories de règles, mécaniques, gameplay
     ├── search/          # Recherche hybride (vectorielle + plein texte, fusion RRF)
     ├── ask/             # Question → recherche → contexte → LLM → cache
     ├── index/           # Import, découpage, indexation, réindexation, suppression des jeux
@@ -265,6 +265,8 @@ volumes:
 
 `/api/ask/stream` prend le même body et envoie des Server-Sent Events : `delta` (`{"text": "…"}`, fragment de réponse), puis `done` (même JSON que `/api/ask`) ou `error` (`{"error": "…"}`). Une erreur survenue avant le premier fragment (jeu manquant ou inconnu, limite atteinte…) est renvoyée en JSON avec son code HTTP.
 
+Chaque section renvoyée peut inclure `categories`, des étiquettes automatiques parmi `setup`, `turn`, `action`, `game_element`, `player_capability`, `win_condition`, `scoring`, `money`, `effect`, `frequency` et `general`. Elles servent au retrieval, pas de source de règles. Les jeux déjà indexés doivent être retraités pour recevoir ces catégories.
+
 `history` (optionnel) : échanges précédents de la conversation, du plus ancien au plus récent. Le serveur n'en garde que les 3 derniers (questions tronquées à 500 caractères, réponses à 2000), les rejoue au LLM et ajoute la question précédente à la recherche pour comprendre les questions de suivi. Une question avec historique ne passe pas par le cache. Côté interface, la conversation en cours est gardée en mémoire (perdue au rechargement de la page).
 
 ### Admin (cookie `admin_session` requis)
@@ -307,7 +309,7 @@ Si `libonnxruntime.so` ou le modèle est absent au démarrage, le serveur contin
 `internal/search/search.go` combine :
 
 1. **Recherche vectorielle** — cosinus via `pgvector` (index HNSW)
-2. **Full-text search** — `websearch_to_tsquery('french', 'terme1 or terme2 ...')` sur `tsvector` pondéré (titre A, hierarchy_path B, contenu C)
+2. **Full-text search** — `websearch_to_tsquery('french', 'terme1 or terme2 ...')` sur `tsvector` pondéré (titre A, hierarchy_path, mécaniques et catégories B, contenu C). Les questions reconnues (« comment gagner ? », « combien de fois ? ») ajoutent leurs catégories au rappel lexical.
 3. **Fusion RRF** (Reciprocal Rank Fusion) — reclassement des deux listes par rang uniquement avec `k=60`
 
 ### Évaluer la qualité du retrieval

@@ -5,7 +5,7 @@ description: Import a new board game rulebook, add files to a game, reprocess or
 
 # Import or reindex a game
 
-Indexing runs on the backend: PDF → `pdftotext` → chapters and chunks → keywords and mechanics (`nlp`) → E5 embeddings → `sections`. Supported files are `.pdf`, `.txt` and `.md`, up to 50 MB per request. Files are stored under `UPLOADS_DIR/<slug>/`.
+Indexing runs on the backend: PDF → `pdftotext -layout` → cleaned Markdown → chapters and chunks → keywords and mechanics (`nlp`) → E5 embeddings → `sections`. Supported files are `.pdf`, `.txt` and `.md`, up to 50 MB per request. Files are stored under `UPLOADS_DIR/<slug>/`.
 
 Importing or reprocessing **writes to production**. Confirm the game name, the file and the mode with the user before calling the production API. To experiment, use a local backend with a local database (see the `eval-rag` skill), never the `.env` `DATABASE_URL`.
 

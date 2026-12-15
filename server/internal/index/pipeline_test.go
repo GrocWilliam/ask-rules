@@ -93,3 +93,35 @@ func TestIsHeading(t *testing.T) {
 		}
 	}
 }
+
+func TestConvertPDFToMarkdown_StructuresContent(t *testing.T) {
+	pages := []pageInfo{
+		{Number: 1, Text: "TOUR DE JEU\n\nChaque joueur pioche une carte.\n\n- Placer un jeton\n- Défausser une carte"},
+		{Number: 2, Text: "Score final\n\nLe joueur ayant le plus de points remporte la partie."},
+	}
+
+	md := convertPDFToMarkdown(pages)
+	if !strings.Contains(md, "<!-- page=1 -->") || !strings.Contains(md, "<!-- page=2 -->") {
+		t.Fatalf("marqueurs de page absents : %q", md)
+	}
+	if !strings.Contains(md, "## TOUR DE JEU") {
+		t.Errorf("titre principal non converti en Markdown : %q", md)
+	}
+	if !strings.Contains(md, "### Score final") {
+		t.Errorf("titre normal non converti en Markdown : %q", md)
+	}
+	if !strings.Contains(md, "- Placer un jeton") {
+		t.Errorf("liste non normalisée : %q", md)
+	}
+
+	reparsed := markdownToPages(md)
+	if len(reparsed) != 2 {
+		t.Fatalf("attendu 2 pages, obtenu %d", len(reparsed))
+	}
+	if strings.Contains(reparsed[0].Text, "page=") || strings.Contains(reparsed[0].Text, "## ") {
+		t.Errorf("syntaxe Markdown non nettoyée : %q", reparsed[0].Text)
+	}
+	if !strings.Contains(reparsed[0].Text, "TOUR DE JEU") {
+		t.Errorf("titre perdu après reconversion : %q", reparsed[0].Text)
+	}
+}

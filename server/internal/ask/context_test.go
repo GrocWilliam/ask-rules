@@ -31,6 +31,7 @@ func TestBuildContextAndMapSections_IncludePages(t *testing.T) {
 	sections := []*store.ScoredSection{{
 		Title:      "Fin de partie",
 		Text:       "La partie se termine…",
+		Categories: []string{"win_condition", "scoring"},
 		PageStart:  &start,
 		PageEnd:    &end,
 		SourceFile: "jeu/regles.pdf",
@@ -43,6 +44,9 @@ func TestBuildContextAndMapSections_IncludePages(t *testing.T) {
 	got := svc.mapSections(sections)[0]
 	if got.PageNum != 7 || got.PageEnd != 8 || got.File != "jeu/regles.pdf" {
 		t.Fatalf("section mal convertie : %+v", got)
+	}
+	if strings.Join(got.Categories, ",") != "win_condition,scoring" {
+		t.Fatalf("catégories perdues dans la réponse : %v", got.Categories)
 	}
 }
 

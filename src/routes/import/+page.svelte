@@ -70,7 +70,9 @@
 
       while (!finished) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          throw new Error('Le flux SSE s’est terminé sans événement final');
+        }
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
