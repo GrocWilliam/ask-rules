@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -151,11 +150,6 @@ func (p *Pipeline) processFileStreaming(
 	pages, err := extractText(absPath)
 	if err != nil {
 		return err
-	}
-	if strings.EqualFold(filepath.Ext(absPath), ".pdf") {
-		emit("converting_markdown", map[string]interface{}{"file": fp})
-		markdown := convertPDFToMarkdown(pages)
-		pages = markdownToPages(markdown)
 	}
 	textLength := 0
 	for _, pg := range pages {
@@ -421,19 +415,31 @@ type paragraph struct {
 	Text      string
 	PageStart int
 	PageEnd   int
-	Heading   bool // titre de chapitre (voir isHeading)
+	Heading   bool // titre de chapitre (Markdown « # » ou voir isHeading)
+	Level     int  // niveau du titre Markdown (1-3), 0 si détecté par isHeading
 }
 
 // chunkPages découpe le document page par page : chaque paragraphe garde son
 // numéro de page, les chunks couvrent donc une plage de pages exacte.
 func chunkPages(pages []pageInfo) []chunk {
 	headers := repeatedHeaderLines(pages)
+	// Titres Markdown présents (PDF converti, .md) : ils font foi, l'heuristique
+	// sur le texte brut ne sert qu'aux fichiers sans structure.
+	markdown := false
+	for _, pg := range pages {
+		for _, l := range strings.Split(pg.Text, "\n") {
+			if lvl, _ := markdownHeading(strings.TrimSpace(l)); lvl > 0 {
+				markdown = true
+				break
+			}
+		}
+	}
 
 	var paragraphs []paragraph
 	totalRunes := 0
 	for _, pg := range pages {
 		text := cleanPDFArtifacts(pg.Text, headers)
-		for _, para := range splitParagraphs(text) {
+		for _, para := range splitParagraphs(text, markdown) {
 			para.PageStart, para.PageEnd = pg.Number, pg.Number
 			paragraphs = append(paragraphs, para)
 			totalRunes += utf8.RuneCountInString(para.Text)
@@ -463,14 +469,17 @@ func chunkPages(pages []pageInfo) []chunk {
 	current.Grow(defaultChunkSize * 2)
 	currentLen := 0
 	pageStart, pageEnd := 0, 0
-	// Chapitre courant : un titre en majuscules ouvre un chapitre (niveau 1),
-	// un titre en casse normale une partie de ce chapitre (niveau 2).
-	var chapter, part string
+	// Chemin de titres courant. Sans niveau Markdown, un titre en majuscules
+	// ouvre un chapitre (niveau 1), un titre en casse normale une partie (niveau 2).
+	var path [3]string
 	heading := func() string {
-		if chapter != "" && part != "" {
-			return chapter + " > " + part
+		var parts []string
+		for _, p := range path {
+			if p != "" {
+				parts = append(parts, p)
+			}
 		}
-		return chapter + part
+		return strings.Join(parts, " > ")
 	}
 
 	flush := func() {
@@ -499,10 +508,17 @@ func chunkPages(pages []pageInfo) []chunk {
 			if currentLen >= minChunkSize {
 				flush()
 			}
-			if isUpperText(text) {
-				chapter, part = text, ""
-			} else {
-				part = text
+			lvl := para.Level
+			if lvl == 0 {
+				lvl = 2
+				if isUpperText(text) {
+					lvl = 1
+				}
+			}
+			lvl = min(lvl, len(path))
+			path[lvl-1] = text
+			for j := lvl; j < len(path); j++ {
+				path[j] = ""
 			}
 		}
 		if paraLen > defaultChunkSize*2 {
@@ -542,8 +558,9 @@ func chunkPages(pages []pageInfo) []chunk {
 }
 
 // splitParagraphs découpe le texte d'une page en paragraphes ; les titres
-// (voir isHeading) forment des paragraphes à part, marqués Heading.
-func splitParagraphs(text string) []paragraph {
+// forment des paragraphes à part, marqués Heading : lignes « # » si markdown,
+// sinon détectés par isHeading.
+func splitParagraphs(text string, markdown bool) []paragraph {
 	var paragraphs []paragraph
 	for _, p := range strings.Split(text, "\n\n") {
 		p = strings.TrimSpace(p)
@@ -563,12 +580,13 @@ func splitParagraphs(text string) []paragraph {
 			if j+1 < len(lines) {
 				next = lines[j+1]
 			}
-			if isHeading(l, prev, next) {
+			lvl, title := markdownHeading(l)
+			if lvl > 0 || !markdown && isHeading(l, prev, next) {
 				if len(joined) > 0 {
 					paragraphs = append(paragraphs, paragraph{Text: strings.Join(joined, "\n")})
 					joined = nil
 				}
-				paragraphs = append(paragraphs, paragraph{Text: l, Heading: true})
+				paragraphs = append(paragraphs, paragraph{Text: title, Heading: true, Level: lvl})
 				prev = ""
 				continue
 			}
@@ -698,8 +716,8 @@ func isListMarker(s string) bool {
 	if len(s) == 0 {
 		return false
 	}
-	r := rune(s[0])
-	if r == '•' || r == '-' || r == '*' || r == '–' || r == '—' {
+	r, _ := utf8.DecodeRuneInString(s)
+	if strings.ContainsRune("•-*–—⬗■▪►▶○●◆◇◊✓✔→", r) {
 		return true
 	}
 	if r >= '0' && r <= '9' && len(s) > 1 && (s[1] == '.' || s[1] == ')') {
@@ -951,159 +969,6 @@ func extractTXT(absPath string) ([]pageInfo, error) {
 		return nil, nil
 	}
 	return []pageInfo{{Number: 1, Text: text}}, nil
-}
-
-func extractPDF(absPath string) ([]pageInfo, error) {
-	// Use Poppler's reading-order heuristic: -layout interleaves columns on
-	// many rulebooks, joining unrelated paragraphs before chunking.
-	cmd := exec.Command("pdftotext", "-enc", "UTF-8", absPath, "-")
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("pdftotext: %w (vérifiez que poppler-utils est installé)", err)
-	}
-	return splitPerPage(string(out)), nil
-}
-
-// convertPDFToMarkdown normalise les pages extraites en Markdown lisible par
-// les étapes de découpage et de NLP. Les marqueurs de page permettent de
-// conserver la correspondance page/source après la conversion.
-func convertPDFToMarkdown(pages []pageInfo) string {
-	headers := repeatedHeaderLines(pages)
-	var md strings.Builder
-	for i, pg := range pages {
-		if i > 0 {
-			md.WriteString("\n")
-		}
-		md.WriteString(fmt.Sprintf("<!-- page=%d -->\n\n", pg.Number))
-		text := cleanPDFArtifacts(pg.Text, headers)
-		for _, block := range markdownBlocks(text) {
-			md.WriteString(block)
-			md.WriteString("\n\n")
-		}
-	}
-	return strings.TrimSpace(md.String())
-}
-
-// markdownBlocks transforme un texte de page en blocs structurés destinés au
-// NLP : titres Markdown, listes normalisées et paragraphes bien séparés.
-func markdownBlocks(text string) []string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-
-	var blocks []string
-	paragraphs := splitParagraphs(text)
-	for i, para := range paragraphs {
-		block := strings.TrimSpace(para.Text)
-		if block == "" {
-			continue
-		}
-		lines := strings.Split(block, "\n")
-		if len(lines) == 1 {
-			line := strings.TrimSpace(lines[0])
-			prev, next := "", ""
-			if i > 0 {
-				prev = strings.TrimSpace(paragraphs[i-1].Text)
-			}
-			if i+1 < len(paragraphs) {
-				next = strings.TrimSpace(paragraphs[i+1].Text)
-			}
-			if isHeading(line, prev, next) {
-				if isUpperText(line) {
-					blocks = append(blocks, "## "+line)
-				} else {
-					blocks = append(blocks, "### "+line)
-				}
-				continue
-			}
-		}
-
-		var normalized []string
-		for _, line := range lines {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			if isListMarker(line) {
-				item := ""
-				runes := []rune(strings.TrimSpace(line))
-				if runes[0] >= '0' && runes[0] <= '9' {
-					for j := 1; j < len(runes); j++ {
-						if runes[j] == '.' || runes[j] == ')' {
-							item = strings.TrimSpace(string(runes[j+1:]))
-							break
-						}
-					}
-				} else {
-					item = strings.TrimSpace(string(runes[1:]))
-				}
-				if item != "" {
-					normalized = append(normalized, "- "+item)
-				}
-				continue
-			}
-			normalized = append(normalized, line)
-		}
-		if len(normalized) > 0 {
-			blocks = append(blocks, strings.Join(normalized, "\n"))
-		}
-	}
-	return blocks
-}
-
-// markdownToPages reconvertit le Markdown intermédiaire en pages pour le
-// chunker. Les syntaxes Markdown sont retirées sans perdre les sauts de page,
-// les titres ni les éléments de liste.
-func markdownToPages(markdown string) []pageInfo {
-	var pages []pageInfo
-	currentPage := 0
-	var text strings.Builder
-	var flush = func() {
-		t := strings.TrimSpace(text.String())
-		if t != "" && currentPage > 0 {
-			pages = append(pages, pageInfo{Number: currentPage, Text: t})
-		}
-		text.Reset()
-	}
-
-	for _, line := range strings.Split(markdown, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "<!-- page=") && strings.HasSuffix(trimmed, " -->") {
-			flush()
-			fmt.Sscanf(trimmed, "<!-- page=%d -->", &currentPage)
-			continue
-		}
-		if strings.HasPrefix(trimmed, "### ") {
-			trimmed = strings.TrimPrefix(trimmed, "### ")
-		} else if strings.HasPrefix(trimmed, "## ") {
-			trimmed = strings.TrimPrefix(trimmed, "## ")
-		} else if strings.HasPrefix(trimmed, "- ") {
-			trimmed = "- " + strings.TrimPrefix(trimmed, "- ")
-		}
-		text.WriteString(trimmed)
-		text.WriteString("\n")
-	}
-	flush()
-	if len(pages) == 0 {
-		return []pageInfo{{Number: 1, Text: strings.TrimSpace(markdown)}}
-	}
-	return pages
-}
-
-func splitPerPage(text string) []pageInfo {
-	rawPages := strings.Split(text, "\f")
-	var pages []pageInfo
-	for i, p := range rawPages {
-		t := cleanPageText(strings.TrimSpace(p))
-		if t != "" {
-			pages = append(pages, pageInfo{Number: i + 1, Text: t})
-		}
-	}
-	if len(pages) == 0 {
-		pages = []pageInfo{{Number: 1, Text: strings.TrimSpace(text)}}
-	}
-	return pages
 }
 
 func cleanPageText(text string) string {

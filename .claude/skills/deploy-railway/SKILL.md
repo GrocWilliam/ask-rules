@@ -9,7 +9,7 @@ The app is deployed as several Railway services:
 
 | Service    | Built from            | Notes                                                                                                          |
 | ---------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| backend    | `Dockerfile.backend`  | Go, CGO, ONNX Runtime and the model baked in; `poppler-utils` for PDFs; listens on 8080                        |
+| backend    | `Dockerfile.backend`  | Go, CGO, ONNX Runtime and the model baked in; `poppler-utils` for PDFs, `tesseract-ocr-fra` to OCR scanned pages; listens on 8080                        |
 | frontend   | `Dockerfile.frontend` | Static SvelteKit build served by nginx, proxying `/api`, `/files` and `/health` to `BACKEND_HOST:BACKEND_PORT` |
 | llama.cpp  | —                     | OpenAI-compatible API; sleeps when idle, wakes in about 40 s                                                   |
 | PostgreSQL | —                     | With pgvector                                                                                                  |

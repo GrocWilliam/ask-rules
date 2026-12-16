@@ -1,6 +1,7 @@
 package index
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -94,34 +95,85 @@ func TestIsHeading(t *testing.T) {
 	}
 }
 
-func TestConvertPDFToMarkdown_StructuresContent(t *testing.T) {
-	pages := []pageInfo{
-		{Number: 1, Text: "TOUR DE JEU\n\nChaque joueur pioche une carte.\n\n- Placer un jeton\n- Défausser une carte"},
-		{Number: 2, Text: "Score final\n\nLe joueur ayant le plus de points remporte la partie."},
+func TestBBoxToMarkdown_HeadingsFromFontSize(t *testing.T) {
+	// Mots positionnés : espace normale de 0,25 hauteur de ligne
+	line := func(h float64, text string) string {
+		var words string
+		x := 0.0
+		for _, w := range strings.Fields(text) {
+			end := x + float64(len([]rune(w)))*h*0.5
+			words += fmt.Sprintf(`<word xMin="%g" xMax="%g">%s</word>`, x, end, w)
+			x = end + h*0.25
+		}
+		return fmt.Sprintf(`<line yMin="0" yMax="%g">%s</line>`, h, words)
+	}
+	block := func(lines ...string) string { return "<block>" + strings.Join(lines, "") + "</block>" }
+	body := strings.Repeat("Chaque joueur pioche une carte puis la pose devant lui. ", 3)
+	page := func(blocks ...string) string { return "<page><flow>" + strings.Join(blocks, "") + "</flow></page>" }
+	xmlDoc := `<!DOCTYPE html><html><body><doc>` +
+		page(block(line(25, "[D] Le plateau")), block(line(19, "D.1. Territoires")),
+			block(line(13, body), line(13, "• Placer un jeton")),
+			block(line(13, "Petite note en corps normal"))) +
+		page(block(line(25, "H I S T O R I Q U E")), block(line(19, "D.2. Les ﬁles")), block(line(13, body))) +
+		`</doc></body></html>`
+
+	bp, err := parseBBox([]byte(xmlDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := bboxToMarkdown(bp)
+	if len(pages) != 2 || pages[1].Number != 2 {
+		t.Fatalf("pages : %+v", pages)
+	}
+	for _, want := range []string{"# [D] Le plateau", "## D.1. Territoires", "\n• Placer un jeton"} {
+		if !strings.Contains(pages[0].Text, want) {
+			t.Errorf("%q absent de %q", want, pages[0].Text)
+		}
+	}
+	if strings.Contains(pages[0].Text, "# Petite note") {
+		t.Errorf("texte de taille normale pris pour un titre : %q", pages[0].Text)
+	}
+	if !strings.Contains(pages[1].Text, "# HISTORIQUE") || !strings.Contains(pages[1].Text, "## D.2. Les files") {
+		t.Errorf("titre espacé ou ligature non corrigé : %q", pages[1].Text)
 	}
 
-	md := convertPDFToMarkdown(pages)
-	if !strings.Contains(md, "<!-- page=1 -->") || !strings.Contains(md, "<!-- page=2 -->") {
-		t.Fatalf("marqueurs de page absents : %q", md)
-	}
-	if !strings.Contains(md, "## TOUR DE JEU") {
-		t.Errorf("titre principal non converti en Markdown : %q", md)
-	}
-	if !strings.Contains(md, "### Score final") {
-		t.Errorf("titre normal non converti en Markdown : %q", md)
-	}
-	if !strings.Contains(md, "- Placer un jeton") {
-		t.Errorf("liste non normalisée : %q", md)
+	// Titre à lettres espacées coupé par Poppler : écarts de 0,09 dans les mots, 0,4 entre eux
+	tracked := bboxLine{YMin: 0, YMax: 10, Words: []bboxWord{
+		{0, 30, "MATÉRI"}, {30.9, 40, "EL"}, {44, 50, "D"}, {50.9, 60, "ES"}, {64, 100, "JOUEURS"}}}
+	if got := tracked.text(); got != "MATÉRIEL DES JOUEURS" {
+		t.Errorf("mots espacés : %q", got)
 	}
 
-	reparsed := markdownToPages(md)
-	if len(reparsed) != 2 {
-		t.Fatalf("attendu 2 pages, obtenu %d", len(reparsed))
+	chunks := chunkPages(pages)
+	last := chunks[len(chunks)-1]
+	if last.Heading != "HISTORIQUE > D.2. Les files" {
+		t.Errorf("chemin de titres : %q", last.Heading)
 	}
-	if strings.Contains(reparsed[0].Text, "page=") || strings.Contains(reparsed[0].Text, "## ") {
-		t.Errorf("syntaxe Markdown non nettoyée : %q", reparsed[0].Text)
+	if chunks[0].Heading != "[D] Le plateau > D.1. Territoires" {
+		t.Errorf("chemin de titres : %q", chunks[0].Heading)
 	}
-	if !strings.Contains(reparsed[0].Text, "TOUR DE JEU") {
-		t.Errorf("titre perdu après reconversion : %q", reparsed[0].Text)
+}
+
+func TestReadingOrder_Columns(t *testing.T) {
+	blk := func(x0, y0, x1, y1 float64, text string) bboxBlock {
+		return bboxBlock{XMin: x0, YMin: y0, XMax: x1, YMax: y1, Lines: []bboxLine{{YMax: 10, Words: []bboxWord{{XMax: 1, Text: text}}}, {}}}
+	}
+	label := blk(290, 120, 320, 130, "TURQUIE") // étiquette de carte dans la gouttière
+	label.Lines = label.Lines[:1]
+	// Ordre de Poppler : par hauteur, en alternant les colonnes
+	blocks := []bboxBlock{
+		blk(30, 10, 560, 30, "TITRE"),
+		blk(310, 40, 560, 80, "D1"), blk(30, 40, 280, 80, "G1"),
+		label,
+		blk(310, 90, 560, 200, "D2"), blk(30, 90, 280, 200, "G2"),
+		blk(30, 210, 560, 230, "BANDEAU"),
+		blk(310, 240, 560, 300, "D3"), blk(30, 240, 280, 300, "G3"),
+	}
+	var got []string
+	for _, b := range readingOrder(blocks) {
+		got = append(got, b.Lines[0].Words[0].Text)
+	}
+	if want := "TITRE G1 G2 TURQUIE D1 D2 BANDEAU G3 D3"; strings.Join(got, " ") != want {
+		t.Errorf("ordre : %v, attendu %s", got, want)
 	}
 }

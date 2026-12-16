@@ -29,7 +29,7 @@ Prerequisites for indexing:
 
 - `libonnxruntime.so` (see the README);
 - the model in `models/multilingual-e5-small/` (`./scripts/download-model.sh`);
-- `pdftotext` (poppler-utils);
+- `pdftotext` (poppler-utils); optionally `tesseract` with the `fra` model, for scanned PDFs;
 - the PDFs listed under `games[].files`, which are paths relative to `UPLOADS_DIR`.
 
 If a PDF is missing, say so and stop. Don't drop the game from the dataset.
