@@ -978,7 +978,12 @@ func cleanPageText(text string) string {
 		l := lines[i]
 		if i < len(lines)-1 && strings.HasSuffix(strings.TrimRight(l, " \t"), "-") {
 			trimmed := strings.TrimRight(l, " \t")
-			nextLine := strings.TrimLeft(lines[i+1], " \t")
+			// Mot coupé de part et d'autre d'une ligne vide (fin de colonne, OCR)
+			j := i + 1
+			if strings.TrimSpace(lines[j]) == "" && j+1 < len(lines) {
+				j++
+			}
+			nextLine := strings.TrimLeft(lines[j], " \t")
 			if len(trimmed) > 1 && len(nextLine) > 0 {
 				prevRune := rune(trimmed[len(trimmed)-2])
 				nextRune := []rune(nextLine)[0]
@@ -986,7 +991,7 @@ func cleanPageText(text string) string {
 					hyphenFixed.WriteString(trimmed[:len(trimmed)-1])
 					hyphenFixed.WriteString(nextLine)
 					hyphenFixed.WriteString("\n")
-					i++
+					i = j
 					continue
 				}
 			}

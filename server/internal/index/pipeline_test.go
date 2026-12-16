@@ -176,4 +176,52 @@ func TestReadingOrder_Columns(t *testing.T) {
 	if want := "TITRE G1 G2 TURQUIE D1 D2 BANDEAU G3 D3"; strings.Join(got, " ") != want {
 		t.Errorf("ordre : %v, attendu %s", got, want)
 	}
+
+	// Titres en marge gauche, texte à droite : lecture ligne à ligne
+	side := func(y float64, text string) bboxBlock {
+		b := blk(10, y, 90, y+10, text)
+		b.Lines = b.Lines[:1]
+		return b
+	}
+	blocks = []bboxBlock{side(0, "Carte"), side(100, "Figurine"), blk(120, 0, 500, 80, "T1"), blk(120, 100, 500, 180, "T2")}
+	got = nil
+	for _, b := range readingOrder(blocks) {
+		got = append(got, b.Lines[0].Words[0].Text)
+	}
+	if want := "Carte T1 Figurine T2"; strings.Join(got, " ") != want {
+		t.Errorf("titres en marge : %v, attendu %s", got, want)
+	}
+}
+
+func TestParseHOCR(t *testing.T) {
+	word := func(x0, x1, conf int, w string) string {
+		return fmt.Sprintf(`<span class='ocrx_word' title='bbox %d 0 %d 20; x_wconf %d'>%s</span>`, x0, x1, conf, w)
+	}
+	line := func(size int, words ...string) string {
+		return fmt.Sprintf(`<span class='ocr_line' title="bbox 0 0 500 30; x_size %d">%s</span>`, size, strings.Join(words, " "))
+	}
+	par := func(y int, lines ...string) string {
+		return fmt.Sprintf(`<p class='ocr_par' title="bbox 100 %d 600 %d">%s</p>`, y, y+50, strings.Join(lines, ""))
+	}
+	doc := `<html><body><div class='ocr_page'>` +
+		par(0, line(34, word(0, 80, 96, "Figurine"))) +
+		par(60, line(23, word(0, 10, 0, "h"), word(20, 90, 93, "joueur"), word(100, 160, 0, "d&#39;inventaire")),
+			line(23, word(0, 40, 90, "#"), word(50, 90, 96, "fin."))) +
+		`</div></body></html>`
+	p := parseHOCR([]byte(doc))
+	if len(p.Blocks) != 2 || p.Blocks[0].Lines[0].size() != 34 {
+		t.Fatalf("blocs : %+v", p.Blocks)
+	}
+	if got := strings.Join(p.Blocks[1].lines(), " / "); got != "joueur d'inventaire / fin." {
+		t.Errorf("mots : %q", got)
+	}
+}
+
+func TestCleanPageText_HyphenAcrossBlankLine(t *testing.T) {
+	if got := cleanPageText("vous pouvez commen-\n\ncer à explorer"); got != "vous pouvez commencer à explorer" {
+		t.Errorf("césure : %q", got)
+	}
+	if got := cleanPageText("Phase A-\n\nB"); !strings.Contains(got, "A-") {
+		t.Errorf("tiret gardé avant une majuscule : %q", got)
+	}
 }

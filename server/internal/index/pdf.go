@@ -25,48 +25,150 @@ func extractPDF(absPath string) ([]pageInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pdftotext -bbox-layout : %w", err)
 	}
-	pages := bboxToMarkdown(bp)
-	return ocrMissingPages(absPath, len(bp), pages), nil
-}
-
-// ocrMissingPages passe à l'OCR les pages sans couche texte (PDF scanné, page
-// en image). Au mieux : sans tesseract, ces pages restent simplement absentes.
-func ocrMissingPages(absPath string, total int, pages []pageInfo) []pageInfo {
-	if _, err := exec.LookPath("tesseract"); err != nil {
-		return pages
-	}
-	has := make(map[int]bool, len(pages))
-	for _, p := range pages {
-		has[p.Number] = true
-	}
-	var result []pageInfo
-	next := 0
-	for n := 1; n <= total; n++ {
-		if has[n] {
-			result = append(result, pages[next])
-			next++
+	// Pages sans couche texte (scan, page en image) : OCR, puis même traitement
+	// (titres par la taille, colonnes) sur une échelle de tailles à part, des
+	// pixels et non des points.
+	var scanned []bboxPage
+	var scannedNums []int
+	for i := range bp {
+		if pageLetters(bp[i]) >= 20 {
 			continue
 		}
-		if t := ocrPage(absPath, n); letterCount(t) >= 20 {
-			result = append(result, pageInfo{Number: n, Text: t})
+		if p, ok := ocrPage(absPath, i+1); ok {
+			scanned = append(scanned, p)
+			scannedNums = append(scannedNums, i+1)
+			bp[i] = bboxPage{}
 		}
 	}
-	return result
+	pages := bboxToMarkdown(bp)
+	if len(scanned) == 0 {
+		return pages, nil
+	}
+	for _, p := range bboxToMarkdown(scanned) {
+		p.Number = scannedNums[p.Number-1]
+		pages = append(pages, p)
+	}
+	sort.SliceStable(pages, func(i, j int) bool { return pages[i].Number < pages[j].Number })
+	return pages, nil
 }
 
-func ocrPage(absPath string, n int) string {
+func pageLetters(p bboxPage) int {
+	n := 0
+	for _, b := range p.Blocks {
+		n += letterCount(strings.Join(b.lines(), ""))
+	}
+	return n
+}
+
+// ocrPage passe une page à tesseract (hOCR : position, hauteur de ligne et
+// confiance de chaque mot). Au mieux : sans tesseract, la page reste vide.
+func ocrPage(absPath string, n int) (bboxPage, bool) {
+	if _, err := exec.LookPath("tesseract"); err != nil {
+		return bboxPage{}, false
+	}
 	page := fmt.Sprint(n)
 	img, err := exec.Command("pdftoppm", "-f", page, "-l", page, "-r", "300", "-gray", "-png", absPath).Output()
 	if err != nil {
-		return ""
+		return bboxPage{}, false
 	}
-	cmd := exec.Command("tesseract", "stdin", "stdout", "-l", ocrLang())
+	cmd := exec.Command("tesseract", "stdin", "stdout", "-l", ocrLang(), "-c", "tessedit_create_hocr=1")
 	cmd.Stdin = bytes.NewReader(img)
 	out, err := cmd.Output()
 	if err != nil {
-		return ""
+		return bboxPage{}, false
 	}
-	return cleanPageText(ligatures.Replace(string(out)))
+	p := parseHOCR(out)
+	return p, pageLetters(p) >= 20
+}
+
+// parseHOCR lit la sortie hOCR de tesseract : un paragraphe (ocr_par) = un
+// bloc, la hauteur de ligne = x_size. Les mots de 1-2 caractères peu sûrs
+// sont des pictogrammes lus comme du texte (« h », « FA », « 22 »).
+func parseHOCR(data []byte) bboxPage {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	d.Strict = false
+	d.AutoClose = xml.HTMLAutoClose
+	d.Entity = xml.HTMLEntity
+	var blocks []bboxBlock
+	var word *bboxWord
+	conf := 0.0
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			var class, title string
+			for _, a := range t.Attr {
+				switch a.Name.Local {
+				case "class":
+					class = a.Value
+				case "title":
+					title = a.Value
+				}
+			}
+			box := hocrField(title, "bbox")
+			switch class {
+			case "ocr_par":
+				if len(box) == 4 {
+					blocks = append(blocks, bboxBlock{XMin: box[0], YMin: box[1], XMax: box[2], YMax: box[3]})
+				}
+			case "ocr_line", "ocr_header", "ocr_caption", "ocr_textfloat":
+				if len(blocks) == 0 && len(box) == 4 {
+					blocks = append(blocks, bboxBlock{XMin: box[0], YMin: box[1], XMax: box[2], YMax: box[3]})
+				}
+				if size := hocrField(title, "x_size"); len(blocks) > 0 && len(size) == 1 {
+					b := &blocks[len(blocks)-1]
+					b.Lines = append(b.Lines, bboxLine{YMax: size[0]})
+				}
+			case "ocrx_word":
+				if len(box) == 4 {
+					word = &bboxWord{XMin: box[0], XMax: box[2]}
+					if c := hocrField(title, "x_wconf"); len(c) == 1 {
+						conf = c[0]
+					}
+				}
+			}
+		case xml.CharData:
+			if word != nil {
+				word.Text += string(t)
+			}
+		case xml.EndElement:
+			if word == nil || len(blocks) == 0 {
+				continue
+			}
+			w := *word
+			word = nil
+			w.Text = strings.TrimLeft(strings.TrimSpace(w.Text), "#") // pas de faux titre Markdown
+			b := &blocks[len(blocks)-1]
+			if w.Text == "" || len(b.Lines) == 0 || conf < 50 && utf8.RuneCountInString(w.Text) <= 2 {
+				continue
+			}
+			l := &b.Lines[len(b.Lines)-1]
+			l.Words = append(l.Words, w)
+		}
+	}
+	return bboxPage{Blocks: readingOrder(blocks)}
+}
+
+// hocrField lit un champ du title hOCR : « bbox 1 2 3 4; x_size 23 ».
+func hocrField(title, key string) []float64 {
+	for _, part := range strings.Split(title, ";") {
+		f := strings.Fields(part)
+		if len(f) < 2 || f[0] != key {
+			continue
+		}
+		var out []float64
+		for _, v := range f[1:] {
+			var x float64
+			if _, err := fmt.Sscan(v, &x); err == nil {
+				out = append(out, x)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // ocrLang : français si le modèle est installé (tesseract-ocr-fra), sinon le défaut.
@@ -305,7 +407,7 @@ func readingOrder(blocks []bboxBlock) []bboxBlock {
 	if len(blocks) <= 1 {
 		return blocks
 	}
-	if cols := splitAxis(blocks, true); len(cols) > 1 {
+	if cols := columns(blocks); len(cols) > 1 {
 		var out []bboxBlock
 		for _, c := range cols {
 			out = append(out, readingOrder(c)...)
@@ -322,7 +424,7 @@ func readingOrder(blocks []bboxBlock) []bboxBlock {
 	for _, b := range bands {
 		if n := len(merged); n > 0 {
 			joined := append(append([]bboxBlock{}, merged[n-1]...), b...)
-			if len(splitAxis(joined, true)) > 1 {
+			if len(columns(joined)) > 1 {
 				merged[n-1] = joined
 				continue
 			}
@@ -337,6 +439,34 @@ func readingOrder(blocks []bboxBlock) []bboxBlock {
 		out = append(out, readingOrder(b)...)
 	}
 	return out
+}
+
+// columns coupe aux gouttières verticales. Un groupe fait seulement de blocs
+// d'une ligne (titres en marge, étiquettes) n'est pas une colonne : il rejoint
+// son voisin, et ces lignes se lisent avec le texte à leur hauteur.
+func columns(blocks []bboxBlock) [][]bboxBlock {
+	var cols [][]bboxBlock
+	pending := []bboxBlock(nil) // groupes sans texte en tête de page
+	for _, g := range splitAxis(blocks, true) {
+		text := false
+		for _, b := range g {
+			text = text || len(b.Lines) > 1
+		}
+		switch {
+		case text:
+			cols = append(cols, append(pending, g...))
+			pending = nil
+		case len(cols) > 0:
+			cols[len(cols)-1] = append(cols[len(cols)-1], g...)
+		default:
+			pending = append(pending, g...)
+		}
+	}
+	if len(cols) == 0 {
+		return [][]bboxBlock{blocks}
+	}
+	cols[len(cols)-1] = append(cols[len(cols)-1], pending...)
+	return cols
 }
 
 // splitAxis groupe les blocs séparés par un vide : en x (colonnes, écart ≥
