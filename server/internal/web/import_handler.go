@@ -301,15 +301,32 @@ func (h *ImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[INFO] /api/import - Import completed for game '%s'", gameName)
 }
 
-// startJob crée un job tracké (reconnexion possible via /api/admin/jobs/{id})
-// et retourne la fonction d'envoi qui enregistre aussi les événements du job.
-func (h *ImportHandler) startJob(stream *importStream, jobType JobType, gameName, gameID string) (string, func(string, map[string]interface{})) {
+// startJob crée un job tracké (reconnexion possible via /api/admin/jobs/{id}).
+// Retourne la fonction d'envoi, qui enregistre aussi les événements du job, et
+// finish, à différer : il marque le job en échec si un événement "error" est
+// passé ou en cas de panic (re-levée pour le Recoverer), sinon terminé.
+func (h *ImportHandler) startJob(stream *importStream, jobType JobType, gameName, gameID string) (string, func(string, map[string]interface{}), func()) {
 	jobID := h.jobTracker.CreateJob(jobType, gameName, gameID)
 	stream.send("job_started", map[string]interface{}{
 		"job_id":  jobID,
 		"message": "Job créé, vous pouvez vous reconnecter à /api/admin/jobs/" + jobID,
 	})
-	return jobID, h.jobTracker.CreateEventWrapper(jobID, stream.send)
+	tracked := h.jobTracker.CreateEventWrapper(jobID, stream.send)
+	failMsg := ""
+	send := func(eventType string, data map[string]interface{}) {
+		if eventType == "error" {
+			failMsg = fmt.Sprint(data["error"])
+		}
+		tracked(eventType, data)
+	}
+	finish := func() {
+		if p := recover(); p != nil {
+			h.jobTracker.CompleteJob(jobID, false, fmt.Sprint("panic: ", p))
+			panic(p)
+		}
+		h.jobTracker.CompleteJob(jobID, failMsg == "", failMsg)
+	}
+	return jobID, send, finish
 }
 
 // Reprocess traite les requêtes POST /api/admin/games/{id}/reprocess avec Server-Sent Events.
@@ -326,7 +343,8 @@ func (h *ImportHandler) Reprocess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jobID, trackedSend := h.startJob(stream, JobTypeReprocess, "", gameID)
+	jobID, trackedSend, finish := h.startJob(stream, JobTypeReprocess, "", gameID)
+	defer finish()
 	req := &index.ReprocessRequest{
 		GameID:  gameID,
 		OnEvent: trackedSend,
@@ -336,12 +354,10 @@ func (h *ImportHandler) Reprocess(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[INFO] /api/admin/games/%s/reprocess - Starting job %s (continues on disconnect)", gameID, jobID)
 	if err := h.index.Reprocess(context.Background(), req); err != nil {
 		log.Printf("[ERROR] /api/admin/games/%s/reprocess - Failed: %v", gameID, err)
-		h.jobTracker.CompleteJob(jobID, false, err.Error())
 		trackedSend("error", map[string]interface{}{"error": err.Error()})
 		return
 	}
 
-	h.jobTracker.CompleteJob(jobID, true, "")
 	log.Printf("[INFO] /api/admin/games/%s/reprocess - Completed job %s", gameID, jobID)
 }
 
@@ -365,11 +381,11 @@ func (h *ImportHandler) ReprocessAll(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[INFO] /api/admin/reprocess-all - Filtering to %d game(s): %v", len(body.GameIDs), body.GameIDs)
 	}
 
-	jobID, trackedSend := h.startJob(stream, JobTypeReprocessAll, "all", "")
+	jobID, trackedSend, finish := h.startJob(stream, JobTypeReprocessAll, "all", "")
+	defer finish()
 
 	// Contexte indépendant : le traitement continue même si le client se déconnecte
 	h.index.ReprocessAll(context.Background(), body.GameIDs, trackedSend)
-	h.jobTracker.CompleteJob(jobID, true, "")
 	log.Printf("[INFO] /api/admin/reprocess-all - Completed job %s", jobID)
 }
 

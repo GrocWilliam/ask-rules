@@ -24,6 +24,7 @@
   let status: 'idle' | 'connecting' | 'running' | 'completed' | 'failed' = 'idle';
   let progress: { current: number; total: number; message?: string } | null = null;
   let error: string = '';
+  let connectedId = '';
 
   // Clé localStorage
   const STORAGE_KEY = 'ask_rules_current_job';
@@ -36,9 +37,12 @@
       eventSource.close();
     }
 
-    jobId = id;
+    jobId = connectedId = id;
     active = true;
     status = 'connecting';
+    events = [];
+    progress = null;
+    error = '';
 
     // Sauvegarder dans localStorage
     localStorage.setItem(STORAGE_KEY, id);
@@ -149,7 +153,10 @@
         progress = job.progress;
       }
 
-      if (job.status === 'completed' || job.status === 'failed') {
+      if (job.status === 'running') {
+        // Flux fermé alors que le job tourne encore : se reconnecter
+        setTimeout(() => connectedId === id && connectToJob(id), 2000);
+      } else if (job.status === 'completed' || job.status === 'failed') {
         if (job.error) {
           error = job.error;
         }
@@ -172,6 +179,7 @@
       eventSource = null;
     }
     localStorage.removeItem(STORAGE_KEY);
+    connectedId = '';
     active = false;
   }
 
@@ -204,13 +212,17 @@
   });
 
   onDestroy(() => {
+    connectedId = ''; // annule une reconnexion programmée
     if (eventSource) {
       eventSource.close();
     }
   });
 
+  // Job lancé par la page parente (bind:jobId) : s'y connecter
+  $: if (active && jobId && jobId !== connectedId) connectToJob(jobId);
+
   // Calculer le pourcentage de progression
-  $: progressPercent = progress ? Math.round((progress.current / progress.total) * 100) : 0;
+  $: progressPercent = progress?.total ? Math.round((progress.current / progress.total) * 100) : 0;
 </script>
 
 {#if active}
