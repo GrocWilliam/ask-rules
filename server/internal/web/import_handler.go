@@ -23,8 +23,8 @@ import (
 )
 
 const (
-	maxUploadSize   = 50 << 20 // 50 MB
-	maxMemoryUpload = 8 << 20  // 8 MB gardés en RAM, le reste sur disque
+	maxUploadSize   = 100 << 20 // 50 MB
+	maxMemoryUpload = 8 << 20   // 8 MB gardés en RAM, le reste sur disque
 )
 
 // ImportHandler gère les requêtes HTTP pour l'import de jeux.
