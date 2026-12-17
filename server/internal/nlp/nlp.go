@@ -41,33 +41,63 @@ const (
 	MechEventCards      Mechanic = "event_cards"
 )
 
+// allMechanics fixe l'ordre de DetectMechanics (une map n'a pas d'ordre).
+var allMechanics = []Mechanic{
+	MechDiceRolling, MechCardDrafting, MechWorkerPlacement, MechAreaControl, MechDeckBuilding,
+	MechResourceManage, MechTilePlacement, MechAuction, MechCoopPlay, MechTrading,
+	MechRouteBuilding, MechPushYourLuck, MechSetCollection, MechHandMgmt, MechActionPoints,
+	MechVariablePhase, MechElimination, MechMemory, MechBluffing, MechRoleAssign, MechCRPG,
+	MechDrafting, MechSimultaneous, MechProgression, MechModularBoard, MechEventCards,
+}
+
 var mechanicKeywords = map[Mechanic][]string{
-	MechDiceRolling:     {"dé", "dés", "lancer", "lancé", "jet de dé", "résultat du dé"},
+	MechDiceRolling:     {"dé", "dés", "lancer les dés", "lancez le dé", "lancez les dés", "jet de dé", "résultat du dé"},
 	MechCardDrafting:    {"draft", "sélection de carte", "choisir une carte", "piocher"},
 	MechWorkerPlacement: {"ouvrier", "meeple", "placer son", "placer un travailleur"},
 	MechAreaControl:     {"contrôle de zone", "territoire", "région", "domination"},
 	MechDeckBuilding:    {"construction de deck", "améliorer son deck", "ajouter des cartes"},
-	MechResourceManage:  {"ressource", "bois", "pierre", "or", "nourriture", "gérer"},
+	MechResourceManage:  {"ressource", "ressources", "bois", "pierre", "nourriture"},
 	MechTilePlacement:   {"tuile", "hexagone", "plateau modulable", "poser une tuile"},
-	MechAuction:         {"enchère", "mise", "vente aux enchères", "offre"},
-	MechCoopPlay:        {"coopératif", "ensemble", "équipe", "collectif"},
+	MechAuction:         {"enchère", "enchères", "enchérir", "vente aux enchères"},
+	MechCoopPlay:        {"coopératif", "coopérative", "équipe", "collectif"},
 	MechTrading:         {"échange", "commerce", "vendre", "acheter", "négocier"},
 	MechRouteBuilding:   {"route", "chemin de fer", "réseau", "relier", "connexion"},
 	MechPushYourLuck:    {"relancer", "risque", "stop ou encore", "tenter sa chance"},
 	MechSetCollection:   {"collection", "ensemble", "série", "jeu complet"},
 	MechHandMgmt:        {"main", "cartes en main", "défausser", "conserver"},
 	MechActionPoints:    {"point d'action", "PA", "actions disponibles", "dépenser"},
-	MechVariablePhase:   {"ordre variable", "initiative", "priorité", "tour de jeu"},
+	MechVariablePhase:   {"ordre variable", "initiative", "ordre du tour"},
 	MechElimination:     {"élimination", "éliminé", "sortir du jeu"},
 	MechMemory:          {"mémoire", "retourner", "face cachée", "mémoriser"},
 	MechBluffing:        {"bluff", "mentir", "secret", "rôle caché"},
 	MechRoleAssign:      {"rôle", "personnage", "faction", "classe"},
 	MechCRPG:            {"expérience", "niveau", "progression", "compétence", "capacité"},
-	MechDrafting:        {"draft", "rédiger", "sélection"},
+	MechDrafting:        {"draft", "drafter"},
 	MechSimultaneous:    {"simultané", "en même temps", "révéler en même temps"},
-	MechProgression:     {"progression", "avancer", "franchir", "étape"},
+	MechProgression:     {"progression", "piste de progression"},
 	MechModularBoard:    {"modulable", "aléatoire", "configuration variable"},
 	MechEventCards:      {"événement", "carte événement", "effet immédiat"},
+}
+
+// mechanicPhrases : mots-clés en mots normalisés (voir words), calculés une fois.
+var mechanicPhrases = func() map[Mechanic][]string {
+	m := make(map[Mechanic][]string, len(mechanicKeywords))
+	for mech, kws := range mechanicKeywords {
+		for _, kw := range kws {
+			m[mech] = append(m[mech], words(kw))
+		}
+	}
+	return m
+}()
+
+// words renvoie le texte en minuscules, mots séparés par une espace et encadrés
+// d'espaces : « " mise en place " » ; Contains y trouve des mots entiers. Les
+// accents restent : sans eux « dé » serait la préposition « de ».
+func words(s string) string {
+	ws := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	return " " + strings.Join(ws, " ") + " "
 }
 
 // SectionType représente le type d'une section de règles.
@@ -84,28 +114,30 @@ const (
 	TypeGeneral   SectionType = "general"
 )
 
-var sectionTypePatterns = map[SectionType]*regexp.Regexp{
-	TypeSetup:     regexp.MustCompile(`(?i)(mise en place|préparation|setup|début de partie|installation)`),
-	TypeTurn:      regexp.MustCompile(`(?i)(tour de jeu|phase de jeu|déroulement|action du joueur)`),
-	TypeScoring:   regexp.MustCompile(`(?i)(score|point|comptage|victoire|décompte)`),
-	TypeEnd:       regexp.MustCompile(`(?i)(fin de partie|condition de victoire|gagner|perdre|remporter)`),
-	TypeComponent: regexp.MustCompile(`(?i)(composant|matériel|contenu|carte|tuile|jeton|meeple|plateau|dé)`),
-	TypeSpecial:   regexp.MustCompile(`(?i)(règle spéciale|exception|cas particulier|variante)`),
-	TypeExample:   regexp.MustCompile(`(?i)(exemple|illustration|par exemple|e\.g\.)`),
+// sectionTypePatterns, du plus spécifique au plus large : le premier qui
+// correspond l'emporte. Appliqués au texte sans accents (normalize).
+var sectionTypePatterns = []struct {
+	stype SectionType
+	re    *regexp.Regexp
+}{
+	{TypeSetup, regexp.MustCompile(`\b(mise en place|preparation|setup|debut de (la )?partie|installation)\b`)},
+	{TypeEnd, regexp.MustCompile(`\b(fin de (la )?partie|conditions? de victoire|gagne(r|nt)? la partie|remporte(r|nt)? la partie|perd(re|ent)? la partie)\b`)},
+	{TypeTurn, regexp.MustCompile(`\b(tour de jeu|phase de jeu|deroulement|actions? du joueur|(a )?(votre|son) tour)\b`)},
+	{TypeScoring, regexp.MustCompile(`\b(points? de victoire|pv|scores?|comptage|decompte)\b`)},
+	{TypeSpecial, regexp.MustCompile(`\b(regles? speciales?|exceptions?|cas particuliers?|variantes?)\b`)},
+	{TypeExample, regexp.MustCompile(`\b(exemples?|illustration)\b`)},
+	{TypeComponent, regexp.MustCompile(`\b(composants?|materiel|contenu de la boite)\b`)},
 }
 
-// DetectMechanics détecte les mécaniques de jeu dans un texte.
+// DetectMechanics détecte les mécaniques de jeu dans un texte (mots entiers,
+// casse ignorée), dans l'ordre stable de allMechanics.
 func DetectMechanics(text string) []Mechanic {
-	lower := strings.ToLower(normalize(text))
+	w := words(text)
 	found := []Mechanic{}
-	seen := map[Mechanic]bool{}
-	for mech, keywords := range mechanicKeywords {
-		for _, kw := range keywords {
-			if strings.Contains(lower, kw) {
-				if !seen[mech] {
-					found = append(found, mech)
-					seen[mech] = true
-				}
+	for _, mech := range allMechanics {
+		for _, kw := range mechanicPhrases[mech] {
+			if strings.Contains(w, kw) {
+				found = append(found, mech)
 				break
 			}
 		}
@@ -113,12 +145,14 @@ func DetectMechanics(text string) []Mechanic {
 	return found
 }
 
-// DetectSectionType détermine le type d'une section à partir de son titre/contenu.
+// DetectSectionType détermine le type d'une section à partir de son titre et
+// du début de son contenu.
 func DetectSectionType(title, text string) SectionType {
-	combined := strings.ToLower(title + " " + text[:min(200, len(text))])
-	for stype, re := range sectionTypePatterns {
-		if re.MatchString(combined) {
-			return stype
+	head := []rune(text)
+	combined := normalize(strings.ToLower(title + " " + string(head[:min(200, len(head))])))
+	for _, p := range sectionTypePatterns {
+		if p.re.MatchString(combined) {
+			return p.stype
 		}
 	}
 	return TypeGeneral
@@ -189,11 +223,12 @@ type GameMeta struct {
 }
 
 var (
-	rePlayersRange  = regexp.MustCompile(`(?i)(\d)\s*(?:à|[-–])\s*(\d)\s*joueurs?`)
-	rePlayersSingle = regexp.MustCompile(`(?i)(\d+)\s*joueurs?`)
-	reDurRange      = regexp.MustCompile(`(?i)(\d+)\s*(?:à|[-–])\s*(\d+)\s*min`)
-	reDurSingle     = regexp.MustCompile(`(?i)(\d+)\s*min(?:utes?)?`)
-	reAge           = regexp.MustCompile(`(?i)(?:à partir de |dès |age[: ]+)(\d+)\s*ans?`)
+	rePlayersRange = regexp.MustCompile(`(?i)\b(\d{1,2})\s*(?:à|[-–])\s*(\d{1,2})\s*joueur(?:s|\(s\))?\b`)
+	// Le groupe 1 repère « partie à 3 joueurs » : une variante, pas le nombre de joueurs du jeu
+	rePlayersSingle = regexp.MustCompile(`(?i)(à\s+)?\b(\d{1,2})\s*joueur(?:s|\(s\))?\b`)
+	reDurRange      = regexp.MustCompile(`(?i)\b(\d{1,3})\s*(?:à|[-–])\s*(\d{1,3})\s*min(?:utes?)?\b`)
+	reDurSingle     = regexp.MustCompile(`(?i)\b(\d{1,3})\s*min(?:utes?)?\b`)
+	reAge           = regexp.MustCompile(`(?i)(?:à partir de|dès|âge\s*:?|\bage\s*:?)\s*(\d{1,2})\s*ans?\b`)
 )
 
 // ExtractGameMeta extrait les métadonnées de jeu (joueurs, durée, âge) depuis les règles.
@@ -207,10 +242,14 @@ func ExtractGameMeta(chunks []string) map[string]interface{} {
 			if m := rePlayersRange.FindStringSubmatch(chunk); m != nil {
 				meta["players_min"] = atoi(m[1])
 				meta["players_max"] = atoi(m[2])
-			} else if m := rePlayersSingle.FindStringSubmatch(chunk); m != nil {
-				n := atoi(m[1])
-				meta["players_min"] = n
-				meta["players_max"] = n
+			} else {
+				for _, m := range rePlayersSingle.FindAllStringSubmatch(chunk, -1) {
+					if m[1] == "" {
+						meta["players_min"] = atoi(m[2])
+						meta["players_max"] = atoi(m[2])
+						break
+					}
+				}
 			}
 		}
 		// Durée

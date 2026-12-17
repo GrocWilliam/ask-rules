@@ -235,31 +235,16 @@ func (h *ImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 
 	// Détecter le mode d'import (file ou url)
 	importMode := r.FormValue("importMode")
+	urlStr := r.FormValue("url")
 	var files []*multipart.FileHeader
 	var preCopiedPaths []string
 
 	if importMode == "url" {
-		// Import via URL
-		urlStr := r.FormValue("url")
 		if urlStr == "" {
 			log.Printf("[ERROR] /api/import - Missing URL for game '%s'", gameName)
 			stream.sendError("URL is required for URL import mode")
 			return
 		}
-
-		log.Printf("[INFO] /api/import - Downloading file from URL: %s", urlStr)
-		stream.send("downloading", map[string]interface{}{"url": urlStr})
-
-		// Télécharger et sauvegarder directement dans le dossier du jeu
-		filePath, filename, err := downloadAndSaveFromURL(urlStr, index.Slugify(gameName))
-		if err != nil {
-			log.Printf("[ERROR] /api/import - Failed to download from URL '%s': %v", urlStr, err)
-			stream.sendError(fmt.Sprintf("Failed to download file: %v", err))
-			return
-		}
-		preCopiedPaths = append(preCopiedPaths, filePath)
-
-		log.Printf("[INFO] /api/import - Successfully downloaded '%s' from URL", filename)
 	} else {
 		// Import via fichier (mode classique)
 		files = r.MultipartForm.File["fichier"]
@@ -282,35 +267,51 @@ func (h *ImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 		mode = "replace"
 	}
 
+	jobID, trackedSend, finish := h.startJob(stream, JobTypeImport, gameName, index.Slugify(gameName))
+	defer finish()
+
+	if importMode == "url" {
+		log.Printf("[INFO] /api/import - Downloading file from URL: %s", urlStr)
+		trackedSend("step", map[string]interface{}{"message": "Téléchargement : " + urlStr})
+
+		// Télécharger et sauvegarder directement dans le dossier du jeu
+		filePath, filename, err := downloadAndSaveFromURL(urlStr, index.Slugify(gameName))
+		if err != nil {
+			log.Printf("[ERROR] /api/import - Failed to download from URL '%s': %v", urlStr, err)
+			trackedSend("error", map[string]interface{}{"error": fmt.Sprintf("Failed to download file: %v", err)})
+			return
+		}
+		preCopiedPaths = append(preCopiedPaths, filePath)
+		log.Printf("[INFO] /api/import - Successfully downloaded '%s' from URL", filename)
+	}
+
 	req := &index.ImportRequest{
 		GameName:       gameName,
 		Files:          files,
 		PreCopiedPaths: preCopiedPaths,
 		Mode:           mode,
-		OnEvent:        stream.send,
+		OnEvent:        trackedSend,
 	}
 
 	// Contexte indépendant : le traitement continue même si le client se déconnecte
-	log.Printf("[INFO] /api/import - Starting import for game '%s' (continues on disconnect)", gameName)
+	log.Printf("[INFO] /api/import - Starting job %s for game '%s' (continues on disconnect)", jobID, gameName)
 	if err := h.index.Import(context.Background(), req); err != nil {
 		log.Printf("[ERROR] /api/import - Failed to import game '%s': %v", gameName, err)
-		stream.sendError(err.Error())
+		trackedSend("error", map[string]interface{}{"error": err.Error()})
 		return
 	}
 
-	log.Printf("[INFO] /api/import - Import completed for game '%s'", gameName)
+	log.Printf("[INFO] /api/import - Completed job %s for game '%s'", jobID, gameName)
 }
 
-// startJob crée un job tracké (reconnexion possible via /api/admin/jobs/{id}).
+// startJob crée un job tracké (reconnexion possible via /api/admin/jobs/{id}/stream).
 // Retourne la fonction d'envoi, qui enregistre aussi les événements du job, et
 // finish, à différer : il marque le job en échec si un événement "error" est
 // passé ou en cas de panic (re-levée pour le Recoverer), sinon terminé.
+// L'historique d'un job fini se termine toujours par "complete" ou "error".
 func (h *ImportHandler) startJob(stream *importStream, jobType JobType, gameName, gameID string) (string, func(string, map[string]interface{}), func()) {
 	jobID := h.jobTracker.CreateJob(jobType, gameName, gameID)
-	stream.send("job_started", map[string]interface{}{
-		"job_id":  jobID,
-		"message": "Job créé, vous pouvez vous reconnecter à /api/admin/jobs/" + jobID,
-	})
+	stream.send("job_started", map[string]interface{}{"job_id": jobID})
 	tracked := h.jobTracker.CreateEventWrapper(jobID, stream.send)
 	failMsg := ""
 	send := func(eventType string, data map[string]interface{}) {
@@ -321,7 +322,9 @@ func (h *ImportHandler) startJob(stream *importStream, jobType JobType, gameName
 	}
 	finish := func() {
 		if p := recover(); p != nil {
-			h.jobTracker.CompleteJob(jobID, false, fmt.Sprint("panic: ", p))
+			msg := fmt.Sprint("panic: ", p)
+			tracked("error", map[string]interface{}{"error": msg})
+			h.jobTracker.CompleteJob(jobID, false, msg)
 			panic(p)
 		}
 		h.jobTracker.CompleteJob(jobID, failMsg == "", failMsg)
@@ -407,106 +410,43 @@ func (h *ImportHandler) GetJobStatus(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(job)
 }
 
-// StreamJobEvents permet de se reconnecter au stream SSE d'un job en cours.
+// StreamJobEvents rejoue l'historique d'un job (les 100 derniers événements)
+// puis suit les nouveaux jusqu'à "complete" ou "error", avec les pings du flux d'import.
 func (h *ImportHandler) StreamJobEvents(w http.ResponseWriter, r *http.Request) {
 	jobID := chi.URLParam(r, "id")
-	if jobID == "" {
-		http.Error(w, "Missing job ID", http.StatusBadRequest)
-		return
-	}
-
 	job, exists := h.jobTracker.GetJob(jobID)
 	if !exists {
 		http.Error(w, "Job not found", http.StatusNotFound)
 		return
 	}
 
-	// Configurer SSE
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	flusher, ok := w.(http.Flusher)
+	stream, ok := startImportStream(w, r)
 	if !ok {
-		http.Error(w, "SSE not supported", http.StatusInternalServerError)
 		return
 	}
+	defer stream.close()
 
-	// Envoyer immédiatement l'historique des événements
-	for _, event := range job.Events {
-		data := map[string]interface{}{"type": event.Type}
-		for k, v := range event.Data {
-			data[k] = v
-		}
-		b, _ := json.Marshal(data)
-		fmt.Fprintf(w, "data: %s\n\n", b)
-		flusher.Flush()
-	}
-
-	// Si le job est terminé, envoyer un événement final et fermer
-	if job.Status == JobStatusCompleted || job.Status == JobStatusFailed {
-		finalEvent := map[string]interface{}{
-			"type":   "job_status",
-			"status": string(job.Status),
-		}
-		if job.Error != "" {
-			finalEvent["error"] = job.Error
-		}
-		b, _ := json.Marshal(finalEvent)
-		fmt.Fprintf(w, "data: %s\n\n", b)
-		flusher.Flush()
-		return
-	}
-
-	// Si le job est en cours, continuer à streamer les nouveaux événements
-	// On va poller le tracker toutes les secondes pour les nouveaux événements
-	ctx := r.Context()
-	ticker := time.NewTicker(1 * time.Second)
+	// Compteur total plutôt que len(Events) : Events est plafonné, sa longueur
+	// cesse d'augmenter alors que des événements arrivent encore
+	sent := job.EventCount - len(job.Events)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-
-	// Compteur total plutôt que len(Events) : Events est plafonné (100 derniers),
-	// sa longueur cesse d'augmenter alors que des événements arrivent encore
-	lastEventCount := job.EventCount
-
 	for {
+		for _, e := range job.Events[max(0, len(job.Events)-(job.EventCount-sent)):] {
+			stream.send(e.Type, e.Data)
+		}
+		sent = job.EventCount
+		// Le statut change après l'événement final : il est déjà envoyé
+		if job.Status != JobStatusRunning {
+			return
+		}
 		select {
-		case <-ctx.Done():
+		case <-r.Context().Done():
 			return
 		case <-ticker.C:
-			currentJob, exists := h.jobTracker.GetJob(jobID)
-			if !exists {
-				return
-			}
-
-			// Envoyer les nouveaux événements (les plus anciens ont pu être retirés)
-			if newCount := currentJob.EventCount - lastEventCount; newCount > 0 {
-				for _, event := range currentJob.Events[max(0, len(currentJob.Events)-newCount):] {
-					data := map[string]interface{}{"type": event.Type}
-					for k, v := range event.Data {
-						data[k] = v
-					}
-					b, _ := json.Marshal(data)
-					fmt.Fprintf(w, "data: %s\n\n", b)
-					flusher.Flush()
-				}
-				lastEventCount = currentJob.EventCount
-			}
-
-			// Si le job est terminé, envoyer l'événement final et fermer
-			if currentJob.Status == JobStatusCompleted || currentJob.Status == JobStatusFailed {
-				finalEvent := map[string]interface{}{
-					"type":   "job_status",
-					"status": string(currentJob.Status),
-				}
-				if currentJob.Error != "" {
-					finalEvent["error"] = currentJob.Error
-				}
-				b, _ := json.Marshal(finalEvent)
-				fmt.Fprintf(w, "data: %s\n\n", b)
-				flusher.Flush()
-				return
-			}
+		}
+		if job, exists = h.jobTracker.GetJob(jobID); !exists {
+			return
 		}
 	}
 }

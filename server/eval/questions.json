@@ -23,6 +23,36 @@
       "files": [
         "black-angel/1772045548949_68-black-angel-regle.pdf"
       ]
+    },
+    {
+      "name": "7 wonders",
+      "files": [
+        "7-wonders/1772057787010_60-7-wonders-regle.pdf"
+      ]
+    },
+    {
+      "name": "Abyss",
+      "files": [
+        "abyss/8f-abyss-regle.pdf"
+      ]
+    },
+    {
+      "name": "Agricola",
+      "files": [
+        "agricola/1772041842918_a7-agricola-2016-regle.pdf"
+      ]
+    },
+    {
+      "name": "L'Auberge Sanglante",
+      "files": [
+        "lauberge-sanglante/51-lauberge-sanglante-regle.pdf"
+      ]
+    },
+    {
+      "name": "Gunsen La bataille de Toshi Ranbo",
+      "files": [
+        "gunsen-la-bataille-de-toshi-ranbo/Gunsen_Rulebook_WEB_French-low.pdf"
+      ]
     }
   ],
   "questions": [
@@ -401,6 +431,276 @@
         "réparation du black angel",
         "destruction des ravageurs",
         "commande de vos vaisseaux"
+      ]
+    },
+    {
+      "game": "7 wonders",
+      "question": "A quoi servent les cartes bleu ?",
+      "expected": [
+        "Bâtiments civils (cartes bleues)"
+      ],
+      "answer": [
+        "points de victoire|PV"
+      ]
+    },
+    {
+      "game": "7 wonders",
+      "question": "Comment calculer les points avec les cartes vertes?",
+      "expected": [
+        "2 symboles identiques : 4 points de victoire"
+      ],
+      "answer": [
+        "carré|4 points|9 points"
+      ]
+    },
+    {
+      "game": "7 wonders",
+      "question": "Comment construire une merveille ?",
+      "expected": [
+        "il doit s’acquitter du coût inscrit sur le plateau Merveille"
+      ],
+      "answer": [
+        "face cachée"
+      ]
+    },
+    {
+      "game": "7 wonders",
+      "question": "Comment jouer a deux joueurs ?",
+      "expected": [
+        "la carte Frontière et la carte Cité franche"
+      ],
+      "answer": [
+        "Cité franche"
+      ]
+    },
+    {
+      "game": "7 wonders",
+      "question": "Combien de carte joue t'on sur une partie ?",
+      "expected": [
+        "jouer 6 cartes par Âge"
+      ],
+      "answer": [
+        "18|dix-huit|6 cartes|six cartes"
+      ]
+    },
+    {
+      "game": "7 wonders",
+      "question": "Quelles sont les actions disponibles ?",
+      "expected": [
+        "Défausser la carte pour obtenir 3 pièces"
+      ],
+      "answer": [
+        "3 pièces|trois pièces",
+        "étape"
+      ]
+    },
+    {
+      "game": "Chateau de bourgogne",
+      "question": "A quoi servent les tuiles bleu ?",
+      "expected": [
+        "il déclenche immédiatement les deux effets suivants"
+      ],
+      "answer": [
+        "marchandises",
+        "pont"
+      ]
+    },
+    {
+      "game": "Chateau de bourgogne",
+      "question": "A quoi servent les mines ?",
+      "expected": [
+        "le joueur reçoit 1 Pièce de la réserve pour chaque mine dans son domaine"
+      ],
+      "answer": [
+        "1 pièce|une pièce",
+        "phase"
+      ]
+    },
+    {
+      "game": "Chateau de bourgogne",
+      "question": "Quelle sont les règles de placement des tuiles ?",
+      "expected": [
+        "doivent toujours être posées directement adjacentes à au moins une tuile précédemment placée"
+      ],
+      "answer": [
+        "adjacente|adjacentes",
+        "couleur"
+      ]
+    },
+    {
+      "game": "Chateau de bourgogne",
+      "question": "Comment fonctionnent les bouclier ?",
+      "expected": [
+        "Si un joueur obtient une paire"
+      ],
+      "answer": [
+        "paire",
+        "Château|Châteaux"
+      ]
+    },
+    {
+      "game": "Chateau de bourgogne",
+      "question": "Comment gagner des pièces ?",
+      "expected": [
+        "le joueur reçoit 1 Pièce de la réserve pour chaque mine dans son domaine",
+        "il prend immédiatement 2 Pièces de la réserve générale"
+      ],
+      "answer": [
+        "mine|mines"
+      ]
+    },
+    {
+      "game": "Abyss",
+      "question": "Quand est ce que la partie ce fini ?",
+      "expected": [
+        "un joueur recrute un Seigneur, conduisant à devoir réalimenter la Cour"
+      ],
+      "answer": [
+        "7e Seigneur|septième Seigneur|7 Seigneurs|sept Seigneurs"
+      ]
+    },
+    {
+      "game": "Abyss",
+      "question": "Comment obtenir des alliés ?",
+      "expected": [
+        "Le joueur actif DOIT tout d’abord proposer à ses adversaires de lui acheter cet Allié"
+      ],
+      "answer": [
+        "acheter|achète"
+      ]
+    },
+    {
+      "game": "Agricola",
+      "question": "Quelle est la penalité des jetons Mendicité ?",
+      "expected": [
+        "chaque tuile Mendicité fait perdre 3 points"
+      ],
+      "answer": [
+        "3|trois"
+      ]
+    },
+    {
+      "game": "Agricola",
+      "question": "Que ce passe t'il si on ne nourri pas tout le monde ?",
+      "expected": [
+        "il doit mendier pour nourrir sa famille"
+      ],
+      "answer": [
+        "Mendicité|mendier"
+      ]
+    },
+    {
+      "game": "Agricola",
+      "question": "Comment construire une piece ?",
+      "expected": [
+        "2 jetons Roseau"
+      ],
+      "answer": [
+        "roseau|roseaux"
+      ]
+    },
+    {
+      "game": "Agricola",
+      "question": "Quelle sont les conditions pour avoir un nouveau fermier ?",
+      "expected": [
+        "le joueur DOIT avoir une pièce libre dans sa maison"
+      ],
+      "answer": [
+        "Naissance|Désir d'enfant",
+        "pièce libre"
+      ]
+    },
+    {
+      "game": "L'Auberge Sanglante",
+      "question": "Avec combien de carte commencent les joueurs ?",
+      "expected": [
+        "Donnez à chaque joueur deux cartes Paysan"
+      ],
+      "answer": [
+        "2|deux",
+        "Paysan|paysans"
+      ]
+    },
+    {
+      "game": "L'Auberge Sanglante",
+      "question": "Comment se déroule un tour ?",
+      "expected": [
+        "Le premier joueur est responsable de l’accueil des voyageurs pour ce tour"
+      ],
+      "answer": [
+        "voyageurs|voyageur"
+      ]
+    },
+    {
+      "game": "Black Angel",
+      "question": "A quoi servent les dés ?",
+      "expected": [
+        "Chaque action est activée autant de fois que la valeur du dé"
+      ],
+      "answer": [
+        "activation|activations|autant de fois"
+      ]
+    },
+    {
+      "game": "Black Angel",
+      "question": "Explique moi les 6 actions du plateau black angel",
+      "expected": [
+        "Le plateau Black Angel propose six actions, deux dans chacune des couleurs"
+      ],
+      "answer": [
+        "couleur|couleurs"
+      ]
+    },
+    {
+      "game": "Black Angel",
+      "question": "Que faire avec un dé ?",
+      "expected": [
+        "Réaliser une action avec un dé, soit sur le plateau Black Angel, soit sur le plateau Espace"
+      ],
+      "answer": [
+        "action"
+      ]
+    },
+    {
+      "game": "Gunsen La bataille de Toshi Ranbo",
+      "question": "Comment gagner ?",
+      "expected": [
+        "Le premier clan qui accomplit 7 exploits gagne la partie."
+      ],
+      "answer": [
+        "7 exploits|sept exploits"
+      ]
+    },
+    {
+      "game": "Gunsen La bataille de Toshi Ranbo",
+      "question": "Explique moi les exploits",
+      "expected": [
+        "Un exploit est accompli dès que vous en remplissez le prérequis"
+      ],
+      "answer": [
+        "marqueur|marqueurs"
+      ]
+    },
+    {
+      "game": "Gunsen La bataille de Toshi Ranbo",
+      "question": "Comment jouer un tour ?",
+      "expected": [
+        "effectuez les 5 étapes suivantes dans l’ordre indiqué"
+      ],
+      "answer": [
+        "carte Ordre",
+        "bataille"
+      ]
+    },
+    {
+      "game": "Gunsen La bataille de Toshi Ranbo",
+      "question": "Quelles sont les cartes ordre ?",
+      "expected": [
+        "Vous pouvez utiliser la carte Ordre que vous avez choisie de deux façons différentes"
+      ],
+      "answer": [
+        "colonne",
+        "Noble"
       ]
     }
   ]

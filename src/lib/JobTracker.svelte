@@ -1,227 +1,67 @@
 <script lang="ts">
   /**
-   * JobTracker.svelte - Composant pour reprendre le suivi d'un job admin après déconnexion
+   * JobTracker.svelte - Reprend le suivi d'un job d'indexation après rechargement de la page.
    *
-   * Usage:
-   * <JobTracker bind:jobId bind:active />
+   * Usage : <JobTracker />
    *
-   * Features:
-   * - Sauvegarde automatique du job_id dans localStorage
-   * - Reprise automatique au chargement de la page si un job est en cours
-   * - Affichage de la progression en temps réel
-   * - Reconnexion automatique en cas de déconnexion
+   * Les pages qui lancent un job le suivent elles-mêmes (followJob) ; l'id du job
+   * en cours reste dans localStorage tant qu'il n'est pas terminé. Au chargement,
+   * ce composant reprend ce job et affiche sa progression.
    */
-
   import { onMount, onDestroy } from 'svelte';
+  import { followJob, JOB_STORAGE_KEY, type JobEvent } from '$lib/jobStream';
 
-  // Props
-  export let jobId: string = '';
-  export let active: boolean = false;
+  let jobId = '';
+  let active = false;
+  let events: Array<{ type: string; data: JobEvent; timestamp: Date }> = [];
+  let status: 'running' | 'completed' | 'failed' = 'running';
+  let progress: { current: number; total: number } | null = null;
+  let message = '';
+  let error = '';
+  let controller: AbortController | null = null;
 
-  // État local
-  let eventSource: EventSource | null = null;
-  let events: Array<{ type: string; data: any; timestamp: Date }> = [];
-  let status: 'idle' | 'connecting' | 'running' | 'completed' | 'failed' = 'idle';
-  let progress: { current: number; total: number; message?: string } | null = null;
-  let error: string = '';
-  let connectedId = '';
-
-  // Clé localStorage
-  const STORAGE_KEY = 'ask_rules_current_job';
-
-  /**
-   * Se connecter à un job (nouveau ou existant)
-   */
-  function connectToJob(id: string) {
-    if (eventSource) {
-      eventSource.close();
-    }
-
-    jobId = connectedId = id;
-    active = true;
-    status = 'connecting';
-    events = [];
-    progress = null;
-    error = '';
-
-    // Sauvegarder dans localStorage
-    localStorage.setItem(STORAGE_KEY, id);
-
-    // URL différente selon nouveau job ou reprise
-    const url = `/api/admin/jobs/${id}/stream`;
-
-    eventSource = new EventSource(url);
-
-    eventSource.onopen = () => {
-      status = 'running';
-      console.log(`[JobTracker] Connected to job ${id}`);
-    };
-
-    eventSource.onmessage = (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        handleEvent(data);
-      } catch (err) {
-        console.error('[JobTracker] Failed to parse event:', err);
-      }
-    };
-
-    eventSource.onerror = (err) => {
-      console.error('[JobTracker] EventSource error:', err);
-      if (eventSource?.readyState === EventSource.CLOSED) {
-        // Connexion fermée, vérifier si le job est terminé
-        checkJobStatus(id);
-      }
-    };
-  }
-
-  /**
-   * Gérer un événement reçu
-   */
-  function handleEvent(data: any) {
-    const event = {
-      type: data.type,
-      data: data,
-      timestamp: new Date(),
-    };
-
-    events = [...events, event];
-
-    // Garder seulement les 100 derniers événements
-    if (events.length > 100) {
-      events = events.slice(-100);
-    }
-
-    switch (data.type) {
-      case 'job_started':
-        jobId = data.job_id;
-        localStorage.setItem(STORAGE_KEY, data.job_id);
-        break;
-
-      case 'progress':
-      case 'embedding_progress':
-        if (data.current !== undefined && data.total !== undefined) {
-          progress = {
-            current: data.current,
-            total: data.total,
-            message: data.message,
-          };
-        } else if (data.done !== undefined && data.total !== undefined) {
-          progress = {
-            current: data.done,
-            total: data.total,
-            message: data.message,
-          };
-        }
-        break;
-
-      case 'job_status':
-        status = data.status === 'completed' ? 'completed' : 'failed';
-        if (data.error) {
-          error = data.error;
-        }
-        cleanup();
-        break;
-
-      case 'complete':
-        status = 'completed';
-        cleanup();
-        break;
-
-      case 'error':
-        status = 'failed';
-        error = data.error || 'Une erreur est survenue';
-        cleanup();
-        break;
-    }
-  }
-
-  /**
-   * Vérifier le statut d'un job via l'API REST
-   */
-  async function checkJobStatus(id: string) {
-    try {
-      const response = await fetch(`/api/admin/jobs/${id}`);
-      if (!response.ok) {
-        throw new Error('Job not found');
-      }
-
-      const job = await response.json();
-      status = job.status;
-
-      if (job.progress) {
-        progress = job.progress;
-      }
-
-      if (job.status === 'running') {
-        // Flux fermé alors que le job tourne encore : se reconnecter
-        setTimeout(() => connectedId === id && connectToJob(id), 2000);
-      } else if (job.status === 'completed' || job.status === 'failed') {
-        if (job.error) {
-          error = job.error;
-        }
-        cleanup();
-      }
-    } catch (err) {
-      console.error('[JobTracker] Failed to check job status:', err);
+  function handleEvent(data: JobEvent) {
+    events = [...events, { type: data.type, data, timestamp: new Date() }].slice(-100);
+    if (data.type === 'progress') progress = { current: data.current, total: data.total };
+    else if (data.type === 'step' || data.type === 'warning') message = data.message;
+    else if (data.type === 'complete') status = 'completed';
+    else if (data.type === 'error') {
       status = 'failed';
-      error = 'Impossible de vérifier le statut du job';
-      cleanup();
+      error = data.error || 'Une erreur est survenue';
     }
   }
 
-  /**
-   * Nettoyer les ressources
-   */
-  function cleanup() {
-    if (eventSource) {
-      eventSource.close();
-      eventSource = null;
+  async function resume(id: string) {
+    jobId = id;
+    active = true;
+    controller = new AbortController();
+    try {
+      await followJob(id, handleEvent, {
+        signal: controller.signal,
+        onResume: () => (events = []),
+      });
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      status = 'failed';
+      error = err instanceof Error ? err.message : String(err);
+      localStorage.removeItem(JOB_STORAGE_KEY);
     }
-    localStorage.removeItem(STORAGE_KEY);
-    connectedId = '';
+  }
+
+  /** Arrêter le suivi (le job continue côté serveur) ou fermer le panneau. */
+  function cancel() {
+    controller?.abort();
+    localStorage.removeItem(JOB_STORAGE_KEY);
     active = false;
   }
 
-  /**
-   * Annuler manuellement un job
-   */
-  export function cancel() {
-    cleanup();
-    status = 'idle';
-    events = [];
-    progress = null;
-    error = '';
-  }
-
-  /**
-   * Reprendre un job existant
-   */
-  export function resume(id: string) {
-    connectToJob(id);
-  }
-
-  // Lifecycle
   onMount(() => {
-    // Vérifier s'il y a un job en cours sauvegardé
-    const savedJobId = localStorage.getItem(STORAGE_KEY);
-    if (savedJobId) {
-      console.log(`[JobTracker] Resuming job ${savedJobId}`);
-      resume(savedJobId);
-    }
+    const savedJobId = localStorage.getItem(JOB_STORAGE_KEY);
+    if (savedJobId) resume(savedJobId);
   });
 
-  onDestroy(() => {
-    connectedId = ''; // annule une reconnexion programmée
-    if (eventSource) {
-      eventSource.close();
-    }
-  });
+  onDestroy(() => controller?.abort());
 
-  // Job lancé par la page parente (bind:jobId) : s'y connecter
-  $: if (active && jobId && jobId !== connectedId) connectToJob(jobId);
-
-  // Calculer le pourcentage de progression
   $: progressPercent = progress?.total ? Math.round((progress.current / progress.total) * 100) : 0;
 </script>
 
@@ -233,9 +73,7 @@
   >
     <div class="header">
       <h3>
-        {#if status === 'connecting'}
-          🔄 Connexion au job...
-        {:else if status === 'running'}
+        {#if status === 'running'}
           ⚙️ Traitement en cours
         {:else if status === 'completed'}
           ✅ Terminé
@@ -258,8 +96,8 @@
         </div>
         <p class="progress-text">
           {progress.current} / {progress.total} ({progressPercent}%)
-          {#if progress.message}
-            <span class="progress-message">{progress.message}</span>
+          {#if message}
+            <span class="progress-message">{message}</span>
           {/if}
         </p>
       {/if}
@@ -272,7 +110,7 @@
     <details class="events-log">
       <summary>📋 Historique des événements ({events.length})</summary>
       <div class="events-list">
-        {#each events.slice().reverse() as event (event)}
+        {#each events.slice().reverse() as event, i (i)}
           <div class="event">
             <span class="event-time">{event.timestamp.toLocaleTimeString()}</span>
             <span class="event-type">{event.type}</span>

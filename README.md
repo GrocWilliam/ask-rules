@@ -22,7 +22,7 @@ server/
     ├── embed/           # Embeddings ONNX (multilingual-e5-small)
     ├── llm/             # Client chat/completions : retry, cadence, réveil d'un LLM en veille
     ├── cache/           # Cache des réponses en mémoire
-    ├── nlp/             # Mots-clés, catégories de règles, mécaniques, gameplay
+    ├── nlp/             # Mots-clés, catégories de règles, mécaniques, type de section, métadonnées
     ├── search/          # Recherche hybride (vectorielle + plein texte, fusion RRF)
     ├── ask/             # Question → recherche → contexte → LLM → cache
     ├── index/           # Import, découpage, indexation, réindexation, suppression des jeux

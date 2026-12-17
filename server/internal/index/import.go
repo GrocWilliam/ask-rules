@@ -45,7 +45,7 @@ func (s *Service) Import(ctx context.Context, req *ImportRequest) error {
 		return fmt.Errorf("no files provided")
 	}
 
-	emit("start", map[string]interface{}{"game": req.GameName, "files": len(req.Files)})
+	emit("start", map[string]interface{}{"game": req.GameName, "files": len(req.Files) + len(req.PreCopiedPaths)})
 
 	// Vérifier si le jeu existe déjà
 	existingGame, _ := s.gameRepo.FindByName(ctx, req.GameName)
@@ -70,15 +70,10 @@ func (s *Service) Import(ctx context.Context, req *ImportRequest) error {
 
 	// Traiter les fichiers uploadés via multipart
 	for _, fh := range req.Files {
-		emit("uploading", map[string]interface{}{"file": fh.Filename})
-
 		filePath, err := files.SaveUploadedFile(fh, slug)
 		if err != nil {
 			log.Printf("[ERROR] ImportGame - Failed to save file '%s' for game '%s': %v", fh.Filename, req.GameName, err)
-			emit("upload_error", map[string]interface{}{
-				"file":  fh.Filename,
-				"error": err.Error(),
-			})
+			emit("warning", map[string]interface{}{"file": fh.Filename, "message": fh.Filename + " : " + err.Error()})
 			continue
 		}
 
@@ -119,7 +114,7 @@ func (s *Service) Import(ctx context.Context, req *ImportRequest) error {
 	// Lancer le pipeline d'extraction et d'indexation ; les anciennes sections
 	// ne sont remplacées qu'une fois l'indexation réussie
 	start := time.Now()
-	err := reindex(ctx, s.gameRepo, s.sectionRepo, game, replace, emit, func() error {
+	sections, err := reindex(ctx, s.gameRepo, s.sectionRepo, game, replace, emit, func() error {
 		return s.pipeline.Process(ctx, &ImportOptions{
 			GameName:  req.GameName,
 			FilePaths: filePaths,
@@ -143,6 +138,7 @@ func (s *Service) Import(ctx context.Context, req *ImportRequest) error {
 	emit("complete", map[string]interface{}{
 		"game":     req.GameName,
 		"files":    len(filePaths),
+		"sections": sections,
 		"duration": duration.Milliseconds(),
 	})
 

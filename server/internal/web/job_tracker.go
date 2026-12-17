@@ -131,26 +131,14 @@ func (t *JobTracker) AddEvent(jobID, eventType string, data map[string]interface
 		job.Events = append(job.Events, event)
 	}
 
-	// Mettre à jour la progression si c'est un événement de progression
-	if eventType == "progress" || eventType == "embedding_progress" {
-		if current, ok := data["current"].(int); ok {
-			if total, ok := data["total"].(int); ok {
-				if job.Progress == nil {
-					job.Progress = &JobProgress{}
-				}
-				job.Progress.Current = current
-				job.Progress.Total = total
-			}
+	// Progression des embeddings (current/total) et dernier message d'étape
+	if eventType == "progress" {
+		current, _ := data["current"].(int)
+		total, _ := data["total"].(int)
+		if job.Progress == nil {
+			job.Progress = &JobProgress{}
 		}
-		if done, ok := data["done"].(int); ok {
-			if total, ok := data["total"].(int); ok {
-				if job.Progress == nil {
-					job.Progress = &JobProgress{}
-				}
-				job.Progress.Current = done
-				job.Progress.Total = total
-			}
-		}
+		job.Progress.Current, job.Progress.Total = current, total
 	}
 
 	// Mettre à jour le message si présent

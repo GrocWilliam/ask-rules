@@ -58,7 +58,8 @@ func (s *Service) Reprocess(ctx context.Context, req *ReprocessRequest) error {
 	// 3. Relancer le pipeline ; les sections existantes ne sont remplacées
 	// qu'une fois l'indexation réussie
 	start := time.Now()
-	if err := s.reprocessFiles(ctx, game, filePaths, emit); err != nil {
+	sections, err := s.reprocessFiles(ctx, game, filePaths, emit)
+	if err != nil {
 		log.Printf("[ERROR] ReprocessGame - Pipeline failed for game '%s': %v", game.Name, err)
 		return fmt.Errorf("pipeline failed: %w", err)
 	}
@@ -83,6 +84,7 @@ func (s *Service) Reprocess(ctx context.Context, req *ReprocessRequest) error {
 	emit("complete", map[string]interface{}{
 		"game":     game.Name,
 		"files":    len(filePaths),
+		"sections": sections,
 		"duration": duration.Milliseconds(),
 	})
 
@@ -172,7 +174,7 @@ func (s *Service) ReprocessAll(ctx context.Context, gameIDs []string, emit func(
 
 		// Relancer le pipeline en relayant les événements ; les sections
 		// existantes ne sont remplacées qu'une fois l'indexation réussie
-		pipelineErr := s.reprocessFiles(ctx, game, filePaths, emit)
+		sections, pipelineErr := s.reprocessFiles(ctx, game, filePaths, emit)
 
 		if pipelineErr != nil {
 			log.Printf("[ERROR] ReprocessAll - Pipeline failed for '%s': %v", game.Name, pipelineErr)
@@ -193,7 +195,7 @@ func (s *Service) ReprocessAll(ctx context.Context, gameIDs []string, emit func(
 				log.Printf("[WARN] ReprocessAll - Failed to migrate stats.files for '%s': %v", game.Name, err)
 			}
 		}
-		emit("game_done", map[string]interface{}{"game": game.Name})
+		emit("game_done", map[string]interface{}{"game": game.Name, "sections": sections})
 		runtime.GC()
 	}
 
@@ -220,79 +222,13 @@ func (s *Service) ReprocessAll(ctx context.Context, gameIDs []string, emit func(
 }
 
 // reprocessFiles relance le pipeline sur filePaths et remplace les sections du jeu
-// en cas de succès (voir la fonction reindex).
-func (s *Service) reprocessFiles(ctx context.Context, game *store.Game, filePaths []string, emit func(string, map[string]interface{})) error {
+// en cas de succès (voir la fonction reindex) ; retourne le nombre de sections indexées.
+func (s *Service) reprocessFiles(ctx context.Context, game *store.Game, filePaths []string, emit func(string, map[string]interface{})) (int, error) {
 	return reindex(ctx, s.gameRepo, s.sectionRepo, game, true, emit, func() error {
 		return s.pipeline.Process(ctx, &ImportOptions{
 			GameName:  game.Name,
 			FilePaths: filePaths,
-			OnEvent:   mapPipelineEvents(emit),
+			OnEvent:   emit,
 		})
 	})
-}
-
-// mapPipelineEvents convertit les événements bruts du pipeline vers les événements SSE attendus par le frontend.
-//
-// Pipeline émet : extracting, chunking, embedding{file,chunks}, progress{file,done,total},
-//
-//	done, file_error, section_error, gameplay, gameplay_error
-//
-// Frontend attend : step{message}, embedding_start{total}, embedding_progress{current,total}, complete, error
-func mapPipelineEvents(emit func(string, map[string]interface{})) func(string, map[string]interface{}) {
-	return func(event string, data map[string]interface{}) {
-		switch event {
-		case "extracting":
-			file, _ := data["file"].(string)
-			emit("step", map[string]interface{}{"message": "Extraction : " + file})
-		case "chunking":
-			file, _ := data["file"].(string)
-			emit("step", map[string]interface{}{"message": "Découpage : " + file})
-		case "embedding":
-			// chunks peut être int ou float64 selon la source
-			var total int
-			switch v := data["chunks"].(type) {
-			case int:
-				total = v
-			case float64:
-				total = int(v)
-			}
-			emit("embedding_start", map[string]interface{}{"total": total})
-		case "progress":
-			var current, total int
-			switch v := data["done"].(type) {
-			case int:
-				current = v
-			case float64:
-				current = int(v)
-			}
-			switch v := data["total"].(type) {
-			case int:
-				total = v
-			case float64:
-				total = int(v)
-			}
-			emit("embedding_progress", map[string]interface{}{"current": current, "total": total})
-		case "done":
-			// événement fin de pipeline — ignoré, Reprocess émet "complete" lui-même
-		case "file_error", "section_error":
-			file, _ := data["file"].(string)
-			errMsg, _ := data["error"].(string)
-			msg := event
-			if file != "" {
-				msg += " " + file
-			}
-			if errMsg != "" {
-				msg += ": " + errMsg
-			}
-			emit("step", map[string]interface{}{"message": "⚠️ " + msg})
-		case "gameplay":
-			emit("step", map[string]interface{}{"message": "Extraction gameplay..."})
-		case "gameplay_error":
-			errMsg, _ := data["error"].(string)
-			emit("step", map[string]interface{}{"message": "⚠️ Gameplay : " + errMsg})
-		// événements déjà bien formés (import direct)
-		case "step":
-			emit("step", data)
-		}
-	}
 }

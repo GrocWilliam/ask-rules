@@ -143,6 +143,21 @@ func TestBBoxToMarkdown_HeadingsFromFontSize(t *testing.T) {
 	if got := tracked.text(); got != "MATÉRIEL DES JOUEURS" {
 		t.Errorf("mots espacés : %q", got)
 	}
+	// Texte serré dans une ligne haute (Gunsen, p. 11) : écarts de 1,44-1,71 pour
+	// une hauteur de 14,4, ce sont de vraies espaces
+	tight := bboxLine{YMin: 0, YMax: 14.43, Words: []bboxWord{
+		{0, 3.8, "À"}, {5.35, 25.7, "votre"}, {27.41, 46.2, "tour,"}, {47.64, 86.07, "choisissez"}}}
+	if got := tight.text(); got != "À votre tour, choisissez" {
+		t.Errorf("texte serré : %q", got)
+	}
+	// Mots coupés en morceaux sans écart, sur une ligne qui couvre deux colonnes
+	// (L'Auberge Sanglante, p. 7) : le grand écart entre colonnes ne doit pas
+	// faire prendre les espaces pour des écarts internes
+	split := bboxLine{YMin: 0, YMax: 10.8, Words: []bboxWord{
+		{0, 7, "par"}, {9.1, 12, "d"}, {12, 15, "é"}, {15, 25, "pen"}, {27.1, 37, "que"}, {45, 55, "vous"}, {58.99, 75, "avez"}}}
+	if got := split.text(); got != "par dépen que vous avez" {
+		t.Errorf("mots coupés : %q", got)
+	}
 
 	chunks := chunkPages(pages)
 	last := chunks[len(chunks)-1]

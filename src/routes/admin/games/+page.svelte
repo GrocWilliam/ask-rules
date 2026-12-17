@@ -3,6 +3,7 @@
   import type { PageData } from './$types';
   import SEO from '$lib/SEO.svelte';
   import JobTracker from '$lib/JobTracker.svelte';
+  import { followJob, type JobEvent } from '$lib/jobStream';
   import { SvelteSet } from 'svelte/reactivity';
   import { resolve } from '$app/paths';
 
@@ -41,10 +42,6 @@
   let reprocessAllGameList: GameProgress[] = [];
   let reprocessAllCurrentGame = '';
   let reprocessAllEmbedding: { current: number; total: number } | null = null;
-
-  // ── Job Tracker ────────────────────────────────────────────────────────────
-  let jobTrackerActive = false;
-  let currentJobId = '';
 
   // ── Sélection de jeux pour le recalcul ────────────────────────────────────
   let selectedGameIDs = new SvelteSet<string>();
@@ -90,87 +87,61 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ game_ids: targetIDs }),
       });
-      if (!res.body) throw new Error('Pas de stream SSE');
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let finished = false;
-
-      while (!finished) {
-        const { done, value } = await reader.read();
-        if (done) {
-          throw new Error('Le flux SSE s’est terminé sans événement final');
+      const onEvent = (evt: JobEvent) => {
+        const t = evt.type;
+        if (t === 'start') {
+          reprocessAllTotal = evt.total;
+          reprocessAllGameList = targetGames.map((g) => ({
+            name: g.name,
+            status: 'pending' as const,
+          }));
+        } else if (t === 'game_start') {
+          reprocessAllCurrent = evt.index;
+          reprocessAllCurrentGame = evt.game;
+          reprocessAllEmbedding = null;
+          reprocessAllGameList = reprocessAllGameList.map((g) =>
+            g.name === evt.game ? { ...g, status: 'running' } : g
+          );
+          reprocessAllLog = [...reprocessAllLog, `▶ [${evt.index}/${evt.total}] ${evt.game}`];
+        } else if (t === 'step') {
+          reprocessAllLog = [...reprocessAllLog, `  · ${evt.message}`];
+        } else if (t === 'warning') {
+          reprocessAllLog = [...reprocessAllLog, `  ⚠ ${evt.message}`];
+        } else if (t === 'progress') {
+          reprocessAllEmbedding = { current: evt.current, total: evt.total };
+        } else if (t === 'game_done') {
+          reprocessAllSuccesses++;
+          reprocessAllEmbedding = null;
+          reprocessAllGameList = reprocessAllGameList.map((g) =>
+            g.name === evt.game ? { ...g, status: 'done' } : g
+          );
+          reprocessAllLog = [...reprocessAllLog, `  ✅ Terminé — ${evt.sections} sections`];
+        } else if (t === 'game_error') {
+          reprocessAllErrors++;
+          reprocessAllEmbedding = null;
+          reprocessAllGameList = reprocessAllGameList.map((g) =>
+            g.name === evt.game ? { ...g, status: 'error', msg: evt.error } : g
+          );
+          reprocessAllLog = [...reprocessAllLog, `  ❌ Erreur: ${evt.error}`];
+        } else if (t === 'complete') {
+          reprocessAllLog = [
+            ...reprocessAllLog,
+            `✅ Terminé — ${evt.success}/${evt.total} jeux retraités en ${(evt.duration / 1000).toFixed(1)}s`,
+          ];
+        } else if (t === 'error') {
+          reprocessAllLog = [...reprocessAllLog, `❌ ${evt.error}`];
         }
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          let evt: Record<string, unknown>;
-          try {
-            evt = JSON.parse(line.slice(6));
-          } catch {
-            continue;
-          }
-
-          const t = evt.type as string;
-
-          if (t === 'job_started') {
-            currentJobId = evt.job_id as string;
-            jobTrackerActive = true;
-          } else if (t === 'start') {
-            reprocessAllTotal = evt.total as number;
-            reprocessAllGameList = targetGames.map((g) => ({
-              name: g.name,
-              status: 'pending' as const,
-            }));
-          } else if (t === 'game_start') {
-            reprocessAllCurrent = evt.index as number;
-            reprocessAllCurrentGame = evt.game as string;
-            reprocessAllEmbedding = null;
-            reprocessAllGameList = reprocessAllGameList.map((g) =>
-              g.name === evt.game ? { ...g, status: 'running' } : g
-            );
-            reprocessAllLog = [...reprocessAllLog, `▶ [${evt.index}/${evt.total}] ${evt.game}`];
-          } else if (t === 'step') {
-            reprocessAllLog = [...reprocessAllLog, `  · ${evt.message}`];
-          } else if (t === 'embedding_start') {
-            reprocessAllEmbedding = { current: 0, total: evt.total as number };
-          } else if (t === 'embedding_progress') {
-            reprocessAllEmbedding = { current: evt.current as number, total: evt.total as number };
-          } else if (t === 'game_done') {
-            reprocessAllSuccesses++;
-            reprocessAllEmbedding = null;
-            reprocessAllGameList = reprocessAllGameList.map((g) =>
-              g.name === evt.game ? { ...g, status: 'done' } : g
-            );
-            reprocessAllLog = [...reprocessAllLog, `  ✅ Terminé`];
-          } else if (t === 'game_error') {
-            reprocessAllErrors++;
-            reprocessAllEmbedding = null;
-            reprocessAllGameList = reprocessAllGameList.map((g) =>
-              g.name === evt.game ? { ...g, status: 'error', msg: evt.error as string } : g
-            );
-            reprocessAllLog = [...reprocessAllLog, `  ❌ Erreur: ${evt.error}`];
-          } else if (t === 'complete') {
-            reprocessAllDone = true;
-            reprocessAllLog = [
-              ...reprocessAllLog,
-              `✅ Terminé — ${evt.success}/${evt.total} jeux retraités en ${((evt.duration as number) / 1000).toFixed(1)}s`,
-            ];
-            finished = true;
-          } else if (t === 'error') {
-            reprocessAllLog = [...reprocessAllLog, `❌ ${evt.error}`];
-            reprocessAllDone = true;
-            finished = true;
-          }
-        }
-      }
-      if (finished) await reader.cancel().catch(() => {});
+      };
+      await followJob(res, onEvent, {
+        // Reprise après coupure : l'historique du job est rejoué
+        onResume: () => {
+          reprocessAllCurrent = reprocessAllSuccesses = reprocessAllErrors = 0;
+          reprocessAllLog = [];
+          reprocessAllEmbedding = null;
+        },
+      });
     } catch (e: any) {
-      reprocessAllLog = [...reprocessAllLog, `❌ Erreur réseau: ${e.message}`];
+      reprocessAllLog = [...reprocessAllLog, `❌ ${e.message}`];
     } finally {
       reprocessAllActive = false;
       reprocessAllDone = true;
@@ -227,85 +198,51 @@
         headers: { 'Content-Type': 'application/json' },
       });
 
-      if (!res.body) throw new Error('Pas de stream SSE');
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let finished = false;
-
-      // Marquer le dernier step comme done quand un nouveau step arrive
-      const pushStep = (msg: string) => {
+      // Le dernier step passe à `status` quand un nouveau step arrive ou à la fin
+      const closeLastStep = (status: 'done' | 'error') => {
         reprocessOneSteps = reprocessOneSteps.map((s, i) =>
-          i === reprocessOneSteps.length - 1 && s.status === 'running'
-            ? { ...s, status: 'done' as const }
-            : s
+          i === reprocessOneSteps.length - 1 && s.status === 'running' ? { ...s, status } : s
         );
+      };
+      const pushStep = (msg: string) => {
+        closeLastStep('done');
         reprocessOneSteps = [...reprocessOneSteps, { msg, status: 'running' }];
         reprocessOneLog = [...reprocessOneLog, `· ${msg}`];
       };
-
-      while (!finished) {
-        const { done, value } = await reader.read();
-        if (done) {
-          throw new Error('Le flux SSE s’est terminé sans événement final');
+      let ok = false;
+      const onEvent = (evt: JobEvent) => {
+        const t = evt.type;
+        if (t === 'step') {
+          pushStep(evt.message);
+        } else if (t === 'warning') {
+          reprocessOneLog = [...reprocessOneLog, `⚠ ${evt.message}`];
+        } else if (t === 'progress') {
+          reprocessOneEmbedding = { current: evt.current, total: evt.total };
+        } else if (t === 'complete') {
+          ok = true;
+          closeLastStep('done');
+          reprocessOneEmbedding = null;
+          reprocessOneDone = true;
+          reprocessOneLog = [...reprocessOneLog, `✅ Terminé — ${evt.sections} sections`];
+        } else if (t === 'error') {
+          reprocessOneError = evt.error;
+          closeLastStep('error');
+          reprocessOneDone = true;
+          reprocessOneLog = [...reprocessOneLog, `❌ ${evt.error}`];
         }
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          let evt: Record<string, unknown>;
-          try {
-            evt = JSON.parse(line.slice(6));
-          } catch {
-            continue;
-          }
-
-          const t = evt.type as string;
-
-          if (t === 'job_started') {
-            currentJobId = evt.job_id as string;
-            jobTrackerActive = true;
-          } else if (t === 'step') {
-            pushStep(evt.message as string);
-          } else if (t === 'embedding_start') {
-            reprocessOneEmbedding = { current: 0, total: evt.total as number };
-            reprocessOneLog = [...reprocessOneLog, `↳ Embeddings : 0/${evt.total}`];
-          } else if (t === 'embedding_progress') {
-            reprocessOneEmbedding = { current: evt.current as number, total: evt.total as number };
-          } else if (t === 'complete') {
-            finished = true;
-            reprocessOneSteps = reprocessOneSteps.map((s, i) =>
-              i === reprocessOneSteps.length - 1 && s.status === 'running'
-                ? { ...s, status: 'done' as const }
-                : s
-            );
-            reprocessOneEmbedding = null;
-            reprocessOneDone = true;
-            reprocessOneLog = [...reprocessOneLog, `✅ Terminé`];
-            await reader.cancel().catch(() => {});
-            await invalidateAll();
-          } else if (t === 'error') {
-            finished = true;
-            const msg = evt.error as string;
-            reprocessOneError = msg;
-            reprocessOneSteps = reprocessOneSteps.map((s, i) =>
-              i === reprocessOneSteps.length - 1 && s.status === 'running'
-                ? { ...s, status: 'error' as const }
-                : s
-            );
-            reprocessOneDone = true;
-            reprocessOneLog = [...reprocessOneLog, `❌ ${msg}`];
-          }
-        }
-      }
-      if (finished) await reader.cancel().catch(() => {});
+      };
+      await followJob(res, onEvent, {
+        onResume: () => {
+          reprocessOneSteps = [];
+          reprocessOneLog = [];
+          reprocessOneEmbedding = null;
+        },
+      });
+      if (ok) await invalidateAll();
     } catch (e: any) {
       reprocessOneError = e.message;
       reprocessOneDone = true;
-      reprocessOneLog = [...reprocessOneLog, `❌ Erreur réseau: ${e.message}`];
+      reprocessOneLog = [...reprocessOneLog, `❌ ${e.message}`];
     } finally {
       reprocessingGame = null;
       reprocessOneActive = false;
@@ -371,7 +308,7 @@
 
     {#if reprocessOneSteps.length > 0}
       <div class="one-steps">
-        {#each reprocessOneSteps as step (step.msg)}
+        {#each reprocessOneSteps as step, i (i)}
           <div class="one-step one-step-{step.status}">
             {#if step.status === 'running'}
               <span class="spinner-small"></span>
@@ -561,7 +498,7 @@
 </div>
 
 <!-- Job Tracker pour reprendre le suivi après déconnexion -->
-<JobTracker bind:jobId={currentJobId} bind:active={jobTrackerActive} />
+<JobTracker />
 
 <style>
   .page-header {

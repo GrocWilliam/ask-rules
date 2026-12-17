@@ -16,7 +16,7 @@ import (
 // pdftotext absent…) laisse le jeu tel qu'il était au lieu de le vider, et
 // les sections insérées par l'indexation échouée sont retirées.
 // Pendant l'indexation, les questions voient les anciennes sections et les
-// nouvelles déjà insérées.
+// nouvelles déjà insérées. Retourne le nombre de sections ajoutées.
 func reindex(
 	ctx context.Context,
 	gameRepo store.GameRepository,
@@ -25,31 +25,35 @@ func reindex(
 	replace bool,
 	emit func(string, map[string]interface{}),
 	index func() error,
-) error {
+) (int, error) {
 	oldIDs, err := sectionRepo.ListIDsByGameID(ctx, game.ID)
 	if err != nil {
-		return fmt.Errorf("failed to list existing sections: %w", err)
+		return 0, fmt.Errorf("failed to list existing sections: %w", err)
 	}
 
 	if err := index(); err != nil {
 		if cleanupErr := deleteNewSections(ctx, sectionRepo, game.ID, oldIDs); cleanupErr != nil {
 			log.Printf("[ERROR] Reindex - Failed to remove partial sections for game '%s': %v", game.Name, cleanupErr)
 		}
-		return err
+		return 0, err
+	}
+	allIDs, err := sectionRepo.ListIDsByGameID(ctx, game.ID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to list new sections: %w", err)
 	}
 
 	if replace && len(oldIDs) > 0 {
 		if err := sectionRepo.DeleteByIDs(ctx, oldIDs); err != nil {
-			return fmt.Errorf("failed to delete previous sections: %w", err)
+			return 0, fmt.Errorf("failed to delete previous sections: %w", err)
 		}
-		emit("replacing", map[string]interface{}{"game": game.Name})
+		emit("step", map[string]interface{}{"message": fmt.Sprintf("%d anciennes sections remplacées", len(oldIDs))})
 	}
 
 	// Nouvelle date_update : les réponses en cache pour ce jeu sont périmées
 	if err := gameRepo.Touch(ctx, game.ID); err != nil {
 		log.Printf("[WARN] Reindex - Failed to touch game '%s': %v", game.Name, err)
 	}
-	return nil
+	return len(allIDs) - len(oldIDs), nil
 }
 
 // deleteNewSections supprime les sections du jeu absentes de oldIDs.

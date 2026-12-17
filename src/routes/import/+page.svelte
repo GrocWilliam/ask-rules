@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { PageData } from './$types';
   import SEO from '$lib/SEO.svelte';
+  import JobTracker from '$lib/JobTracker.svelte';
+  import { followJob, type JobEvent } from '$lib/jobStream';
 
   export let data: PageData;
 
@@ -35,8 +37,29 @@
   let embedding: EmbeddingState | null = null;
   let result: SuccessResult | ErrorResult | null = null;
 
-  // État intermédiaire pour accumuler les infos du pipeline
-  let totalChunks = 0;
+  function onEvent(evt: JobEvent) {
+    if (evt.type === 'start') {
+      steps = [...steps, { message: `Import de « ${evt.game} » — ${evt.files} fichier(s)` }];
+    } else if (evt.type === 'step') {
+      steps = [...steps, { message: evt.message }];
+    } else if (evt.type === 'warning') {
+      steps = [...steps, { message: `⚠ ${evt.message}` }];
+    } else if (evt.type === 'progress') {
+      embedding = { current: evt.current, total: evt.total };
+    } else if (evt.type === 'complete') {
+      embedding = null;
+      result = {
+        ok: true,
+        jeu: evt.game,
+        sections: evt.sections,
+        action: 'indexé',
+        mecaniques: [],
+      };
+    } else if (evt.type === 'error') {
+      embedding = null;
+      result = { ok: false, error: evt.error };
+    }
+  }
 
   // ── Soumission avec affichage en temps réel ─────────────────────────────────
   async function handleSubmit(e: SubmitEvent) {
@@ -45,7 +68,6 @@
     steps = [];
     embedding = null;
     result = null;
-    totalChunks = 0;
 
     const form = e.currentTarget as HTMLFormElement;
     const formData = new FormData(form);
@@ -55,95 +77,13 @@
         method: 'POST',
         body: formData,
       });
-
-      if (response.status === 401) {
-        throw new Error('Session admin expirée : reconnectez-vous puis relancez l’import.');
-      }
-      if (!response.ok || !response.body) throw new Error(`Erreur serveur (${response.status})`);
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      // complete/error terminent l'import : ne pas attendre la fermeture du flux,
-      // un proxy peut garder la connexion ouverte après la fin de la réponse
-      let finished = false;
-
-      while (!finished) {
-        const { done, value } = await reader.read();
-        if (done) {
-          throw new Error('Le flux SSE s’est terminé sans événement final');
-        }
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          let evt: Record<string, unknown>;
-          try {
-            evt = JSON.parse(line.slice(6));
-          } catch {
-            continue;
-          }
-
-          // Événements émis par le handler Go
-          if (evt.type === 'ping') {
-            // Heartbeat pour garder la connexion SSE ouverte - ignorer silencieusement
-            continue;
-          } else if (evt.type === 'downloading') {
-            steps = [...steps, { message: `📥 Téléchargement depuis ${evt.url as string}...` }];
-          } else if (evt.type === 'start') {
-            steps = [...steps, { message: `Import de « ${evt.game} » — ${evt.files} fichier(s)` }];
-          } else if (evt.type === 'replacing') {
-            steps = [
-              ...steps,
-              { message: `🗑 Sections existantes supprimées pour « ${evt.game} »` },
-            ];
-          } else if (evt.type === 'uploading') {
-            steps = [...steps, { message: `Envoi du fichier : ${evt.file}` }];
-          } else if (evt.type === 'extracting') {
-            steps = [...steps, { message: `Extraction du texte : ${evt.file}` }];
-          } else if (evt.type === 'chunking') {
-            steps = [...steps, { message: `Découpage en sections…` }];
-          } else if (evt.type === 'embedding') {
-            // début des embeddings
-            embedding = { current: 0, total: evt.chunks as number };
-          } else if (evt.type === 'progress') {
-            embedding = { current: evt.done as number, total: evt.total as number };
-          } else if (evt.type === 'gameplay') {
-            if ((evt as any).status === 'done') {
-              steps = [
-                ...steps,
-                {
-                  message: `Gameplay extrait — ${evt.mechanics ?? 0} mécaniques, ${evt.phases ?? 0} phases`,
-                },
-              ];
-            }
-          } else if (evt.type === 'done') {
-            // done du pipeline (fin d'un fichier)
-            totalChunks = evt.total_chunks as number;
-          } else if (evt.type === 'complete') {
-            // complete final de ImportSSE
-            embedding = null;
-            result = {
-              ok: true,
-              jeu: evt.game as string,
-              sections: totalChunks,
-              action: 'indexé',
-              mecaniques: [],
-            };
-            finished = true;
-          } else if (evt.type === 'file_error' || evt.type === 'section_error') {
-            steps = [...steps, { message: `⚠ ${evt.error}` }];
-          } else if (evt.type === 'error') {
-            console.log(evt);
-            result = { ok: false, error: (evt.error ?? evt.message) as string };
-            finished = true;
-          }
-        }
-      }
-      if (finished) await reader.cancel().catch(() => {});
+      await followJob(response, onEvent, {
+        // Reprise après coupure : l'historique du job est rejoué
+        onResume: () => {
+          steps = [];
+          embedding = null;
+        },
+      });
     } catch (err) {
       result = {
         ok: false,
@@ -293,7 +233,7 @@
       <!-- Étapes terminées -->
       {#if steps.length > 0}
         <div class="progress-steps">
-          {#each steps as step (step.message)}
+          {#each steps as step, i (i)}
             <div class="progress-step">
               <span class="progress-step-icon" aria-hidden="true">✔</span>
               <span>{step.message}</span>
@@ -382,3 +322,6 @@
     {/if}
   </footer>
 </div>
+
+<!-- Reprise du suivi d’un import après rechargement de la page -->
+<JobTracker />

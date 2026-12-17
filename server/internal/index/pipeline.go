@@ -3,7 +3,6 @@ package index
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -58,8 +57,6 @@ func (p *Pipeline) run(ctx context.Context, gameName string, filePaths []string,
 		emit = func(string, map[string]interface{}) {}
 	}
 
-	emit("start", map[string]interface{}{"game": gameName, "files": len(filePaths)})
-
 	// Chercher ou créer l'entrée en base
 	game, err := p.gameRepo.FindByName(ctx, gameName)
 	if err != nil || game == nil {
@@ -67,15 +64,13 @@ func (p *Pipeline) run(ctx context.Context, gameName string, filePaths []string,
 	}
 
 	totalChunks := 0
-	const maxChunksForGameplay = 150
-	var gameplayChunks []string
 	var metaChunks []string
 
 	var fileErr error
 	for _, fp := range filePaths {
-		if err := p.processFileStreaming(ctx, game, fp, emit, &totalChunks, &gameplayChunks, &metaChunks, maxChunksForGameplay); err != nil {
+		if err := p.processFileStreaming(ctx, game, fp, emit, &totalChunks, &metaChunks); err != nil {
 			fileErr = errors.Join(fileErr, fmt.Errorf("%s : %w", filepath.Base(fp), err))
-			emit("file_error", map[string]interface{}{"file": fp, "error": err.Error()})
+			emit("warning", map[string]interface{}{"file": fp, "message": filepath.Base(fp) + " : " + err.Error()})
 		}
 	}
 	// Rien d'indexé : l'appelant garde les sections précédentes du jeu
@@ -101,34 +96,6 @@ func (p *Pipeline) run(ctx context.Context, gameName string, filePaths []string,
 	}
 	metaChunks = nil
 
-	// ── Extraction du gameplay ─────────────────────────────────────────────────
-	if len(gameplayChunks) > 0 {
-		emit("gameplay", map[string]interface{}{"status": "extracting", "chunks": len(gameplayChunks)})
-		gameplayData := nlp.ExtractGameplay(gameplayChunks)
-		gameplayChunks = nil
-
-		if !gameplayData.IsEmpty() {
-			if gMap := gameplayDataToMap(gameplayData); gMap != nil {
-				if saveErr := p.gameRepo.UpdateGameplay(ctx, game.ID, gMap); saveErr != nil {
-					emit("gameplay_error", map[string]interface{}{"error": saveErr.Error()})
-				} else {
-					emit("gameplay", map[string]interface{}{
-						"status":    "done",
-						"mechanics": len(gameplayData.Mechanics),
-						"phases":    len(gameplayData.Phases),
-						"has_setup": gameplayData.Setup != nil,
-						"has_turns": gameplayData.Turns != nil,
-						"has_end":   gameplayData.EndGame != nil,
-					})
-				}
-			}
-		}
-	}
-
-	emit("done", map[string]interface{}{
-		"game":         gameName,
-		"total_chunks": totalChunks,
-	})
 	return nil
 }
 
@@ -140,14 +107,15 @@ func (p *Pipeline) processFileStreaming(
 	fp string,
 	emit func(string, map[string]interface{}),
 	total *int,
-	gameplayChunks *[]string,
 	metaChunks *[]string,
-	maxChunks int,
 ) error {
 	absPath := files.GetAbsolutePath(fp)
 
-	emit("extracting", map[string]interface{}{"file": fp})
-	pages, err := extractText(absPath)
+	name := filepath.Base(fp)
+	emit("step", map[string]interface{}{"file": fp, "message": "Extraction du texte : " + name})
+	pages, err := extractText(absPath, func(n int) {
+		emit("step", map[string]interface{}{"file": fp, "message": fmt.Sprintf("OCR : %d page(s) scannée(s) (%s)", n, name)})
+	})
 	if err != nil {
 		return err
 	}
@@ -159,14 +127,14 @@ func (p *Pipeline) processFileStreaming(
 		return fmt.Errorf("aucun texte extrait (PDF scanné ?)")
 	}
 
-	emit("chunking", map[string]interface{}{"file": fp, "text_length": textLength})
+	emit("step", map[string]interface{}{"file": fp, "message": fmt.Sprintf("Découpage : %s (%d caractères)", name, textLength)})
 	chunks := chunkPages(pages)
 	pages = nil
 	if len(chunks) == 0 {
 		return fmt.Errorf("aucun chunk utilisable généré à partir de %d caractères extraits", textLength)
 	}
 
-	emit("embedding", map[string]interface{}{"file": fp, "chunks": len(chunks)})
+	emit("step", map[string]interface{}{"file": fp, "message": fmt.Sprintf("Embeddings : %d sections (%s)", len(chunks), name)})
 	inserted, insertErrors := 0, 0
 	var firstInsertErr error
 
@@ -191,7 +159,6 @@ func (p *Pipeline) processFileStreaming(
 		}
 		vec, embErr := p.embedder.EmbedPassage(ctx, embedText)
 		if embErr != nil {
-			emit("section_error", map[string]interface{}{"index": i, "error": "embedding: " + embErr.Error()})
 			return fmt.Errorf("embedding chunk %d: %w", i, embErr)
 		}
 
@@ -224,7 +191,7 @@ func (p *Pipeline) processFileStreaming(
 			if firstInsertErr == nil {
 				firstInsertErr = err
 			}
-			emit("section_error", map[string]interface{}{"index": i, "error": err.Error()})
+			emit("warning", map[string]interface{}{"file": fp, "message": fmt.Sprintf("Section %d : %v", i, err)})
 		} else {
 			inserted++
 			*total++
@@ -232,15 +199,12 @@ func (p *Pipeline) processFileStreaming(
 			if len(*metaChunks) < 5 {
 				*metaChunks = append(*metaChunks, cleanText)
 			}
-			if len(*gameplayChunks) < maxChunks {
-				*gameplayChunks = append(*gameplayChunks, cleanText)
-			}
 		}
 
 		// Envoyer un événement de progression tous les 3 chunks (au lieu de 10)
 		// pour éviter les timeouts durant les embeddings longs
 		if i%3 == 0 || i == len(chunks)-1 {
-			emit("progress", map[string]interface{}{"file": fp, "done": i + 1, "total": len(chunks)})
+			emit("progress", map[string]interface{}{"file": fp, "current": i + 1, "total": len(chunks)})
 		}
 	}
 
@@ -251,17 +215,6 @@ func (p *Pipeline) processFileStreaming(
 		return fmt.Errorf("aucune section insérée à partir de %d chunks (aucun chunk de qualité suffisante)", len(chunks))
 	}
 	return nil
-}
-
-// gameplayDataToMap convertit GameplayData en map via JSON.
-func gameplayDataToMap(gd *nlp.GameplayData) map[string]interface{} {
-	b, err := json.Marshal(gd)
-	if err != nil {
-		return nil
-	}
-	var m map[string]interface{}
-	_ = json.Unmarshal(b, &m)
-	return m
 }
 
 func vecToFloat64(v []float32) []float64 {
@@ -947,11 +900,11 @@ type pageInfo struct {
 	Text   string
 }
 
-func extractText(absPath string) ([]pageInfo, error) {
+func extractText(absPath string, onOCR func(pages int)) ([]pageInfo, error) {
 	ext := strings.ToLower(filepath.Ext(absPath))
 	switch ext {
 	case ".pdf":
-		return extractPDF(absPath)
+		return extractPDF(absPath, onOCR)
 	case ".txt", ".md":
 		return extractTXT(absPath)
 	default:

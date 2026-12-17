@@ -15,7 +15,8 @@ import (
 // extractPDF convertit un PDF en pages Markdown. Les titres viennent de la
 // taille de police (hauteur de ligne) et non plus du texte seul : un bloc plus
 // grand que le corps de texte devient « # », « ## » ou « ### ».
-func extractPDF(absPath string) ([]pageInfo, error) {
+// onOCR reçoit le nombre de pages à passer à l'OCR avant de commencer (lent).
+func extractPDF(absPath string, onOCR func(pages int)) ([]pageInfo, error) {
 	// Ordre de lecture de Poppler (pas -layout, qui entrelace les colonnes)
 	out, err := exec.Command("pdftotext", "-enc", "UTF-8", "-bbox-layout", absPath, "-").Output()
 	if err != nil {
@@ -28,12 +29,18 @@ func extractPDF(absPath string) ([]pageInfo, error) {
 	// Pages sans couche texte (scan, page en image) : OCR, puis même traitement
 	// (titres par la taille, colonnes) sur une échelle de tailles à part, des
 	// pixels et non des points.
+	var toOCR []int
+	for i := range bp {
+		if pageLetters(bp[i]) < 20 {
+			toOCR = append(toOCR, i)
+		}
+	}
+	if len(toOCR) > 0 {
+		onOCR(len(toOCR))
+	}
 	var scanned []bboxPage
 	var scannedNums []int
-	for i := range bp {
-		if pageLetters(bp[i]) >= 20 {
-			continue
-		}
+	for _, i := range toOCR {
 		if p, ok := ocrPage(absPath, i+1); ok {
 			scanned = append(scanned, p)
 			scannedNums = append(scannedNums, i+1)
@@ -239,22 +246,19 @@ func parseBBox(data []byte) ([]bboxPage, error) {
 
 var ligatures = strings.NewReplacer("ﬁ", "fi", "ﬂ", "fl", "ﬀ", "ff", "ﬃ", "ffi", "ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st", "­", "")
 
-// text recolle les mots d'une ligne. Les titres à lettres espacées sont coupés
-// par Poppler (« MATÉRI EL D ES ») : si les écarts de la ligne sont bimodaux,
-// les petits écarts sont internes aux mots.
+// text recolle les mots d'une ligne. Poppler coupe parfois les mots en
+// morceaux (titres à lettres espacées « MATÉRI EL D ES », texte crénelé
+// « d é pen d an ce ») : un écart sous un quart de la largeur moyenne d'un
+// caractère est interne au mot, une espace en vaut environ la moitié. La
+// hauteur de ligne ne convient pas : elle dépend de la police (interligne
+// compris), un texte serré s'y retrouvait sans aucune espace.
 func (l bboxLine) text() string {
-	minG, maxG := math.MaxFloat64, 0.0
-	for i := 1; i < len(l.Words); i++ {
-		g := l.Words[i].XMin - l.Words[i-1].XMax
-		minG, maxG = math.Min(minG, g), math.Max(maxG, g)
+	width, chars := 0.0, 0
+	for _, w := range l.Words {
+		width += w.XMax - w.XMin
+		chars += utf8.RuneCountInString(w.Text)
 	}
-	// Une espace vaut ~0,2 hauteur de ligne : un écart < 0,12 est interne au mot
-	cut := -math.MaxFloat64
-	if maxG < 0.12*l.size() {
-		cut = math.MaxFloat64
-	} else if minG < 0.12*l.size() && maxG > 3*minG {
-		cut = (minG + maxG) / 2
-	}
+	cut := 0.25 * width / float64(max(chars, 1))
 	var sb strings.Builder
 	for i, w := range l.Words {
 		if i > 0 && w.XMin-l.Words[i-1].XMax >= cut {
