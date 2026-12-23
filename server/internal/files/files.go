@@ -2,6 +2,7 @@
 package files
 
 import (
+	"archive/zip"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -189,4 +190,13 @@ func DeleteGameFile(slug, filename string) error {
 	}
 	os.Remove(filepath.Dir(absPath)) // sans effet si le dossier n'est pas vide
 	return nil
+}
+
+// WriteZip écrit tout UPLOADS_DIR ({slug}/{fichier}) dans une archive zip.
+func WriteZip(w io.Writer) error {
+	zw := zip.NewWriter(w)
+	if err := zw.AddFS(os.DirFS(config.C.UploadsDir)); err != nil {
+		return err
+	}
+	return zw.Close()
 }

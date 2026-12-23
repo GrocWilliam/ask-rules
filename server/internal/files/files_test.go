@@ -1,10 +1,13 @@
 package files
 
 import (
+	"archive/zip"
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"ask-rules-server/internal/config"
@@ -100,5 +103,25 @@ func TestDeleteGameFile_RemovesEmptyGameDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "catan")); !os.IsNotExist(err) {
 		t.Error("le dossier du jeu, vide, doit être supprimé")
+	}
+}
+
+func TestWriteZip(t *testing.T) {
+	dir := useUploadsDir(t)
+	writeFile(t, dir, "catan", "regles.pdf")
+	var buf bytes.Buffer
+	if err := WriteZip(&buf); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	if !slices.Contains(names, "catan/regles.pdf") {
+		t.Fatalf("names = %v", names)
 	}
 }

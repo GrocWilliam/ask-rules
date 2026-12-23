@@ -105,6 +105,7 @@ func NewRouter(cfg *Config) *chi.Mux {
 				// Fichiers uploadés (avec timeout)
 				r.With(middleware.Timeout(30*time.Second)).Get("/files", cfg.FilesHandler.List)
 				r.With(middleware.Timeout(30*time.Second)).Delete("/files/{slug}/{filename}", cfg.FilesHandler.Delete)
+				r.Get("/files.zip", cfg.FilesHandler.Zip) // sans timeout : archive potentiellement volumineuse
 			})
 		})
 	})

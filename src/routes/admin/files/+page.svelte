@@ -92,6 +92,11 @@
       {files.length} fichier(s)
     </p>
   </div>
+  {#if files.length > 0}
+    <a href="/api/admin/files.zip" class="btn btn-primary" rel="external" download>
+      📦 Tout télécharger (zip)
+    </a>
+  {/if}
 </div>
 
 {#if toast?.ok}
@@ -168,6 +173,10 @@
 <style>
   .page-header {
     margin-bottom: 2rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: start;
+    gap: 1rem;
   }
 
   h1 {

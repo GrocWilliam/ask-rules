@@ -32,6 +32,16 @@ func (h *FilesHandler) List(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, files)
 }
 
+// Zip traite les requêtes GET /api/admin/files.zip
+func (h *FilesHandler) Zip(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="ask-rules-files.zip"`)
+	// L'archive est envoyée en streaming : une erreur en cours de route ne peut plus changer le statut.
+	if err := files.WriteZip(w); err != nil {
+		log.Printf("[ERROR] /api/admin/files.zip - Failed to zip files: %v", err)
+	}
+}
+
 // Delete traite les requêtes DELETE /api/admin/files/{slug}/{filename}
 func (h *FilesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
